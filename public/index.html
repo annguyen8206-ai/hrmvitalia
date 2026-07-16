@@ -1,0 +1,929 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HRM - Quản lý nhân sự</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="icon" href="/favicon.ico?v=20260611-header-logo-icon-fix" sizes="any" />
+    <link rel="icon" type="image/png" href="/favicon-32.png?v=20260611-header-logo-icon-fix" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20260611-header-logo-icon-fix" />
+    <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css?v=20260716-fix-nightshift-css" />
+    <style>
+      /* Chat Widget - Critical CSS */
+      #chatWidget{position:fixed!important;bottom:20px!important;right:20px!important;z-index:99999!important;font-family:inherit;}
+      #chatToggleBtn{background-color:var(--primary,#0ea5e9);color:#fff;border:none;border-radius:50%;width:56px;height:56px;display:flex!important;align-items:center;justify-content:center;box-shadow:0 4px 16px rgba(0,0,0,.2);cursor:pointer;position:relative;transition:transform .2s;}
+      #chatToggleBtn:hover{transform:scale(1.08);}
+      #chatUnreadBadge{position:absolute;top:0;right:0;background:#ef4444;color:#fff;font-size:11px;font-weight:700;padding:2px 6px;border-radius:10px;border:2px solid #fff;min-width:18px;text-align:center;}
+      #chatWindow{position:absolute!important;bottom:70px!important;right:0!important;width:320px;height:450px;background:var(--card-bg,#fff);border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.18);flex-direction:column;overflow:hidden;border:1px solid var(--border,#e2e8f0);}
+      #chatWindow.chat-open{display:flex!important;}
+      .chat-header{background:var(--primary,#0ea5e9);color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;font-weight:600;flex-shrink:0;}
+      #chatCloseBtn{background:none;border:none;color:#fff;font-size:22px;cursor:pointer;padding:0;line-height:1;}
+      #chatAdminList{flex:1;overflow-y:auto;}
+      .chat-list-title{padding:12px 16px;font-size:12px;color:var(--text-muted,#64748b);font-weight:700;text-transform:uppercase;}
+      #chatUserList{list-style:none;padding:0;margin:0;}
+      #chatUserList li{padding:12px 16px;border-bottom:1px solid var(--border,#e2e8f0);cursor:pointer;display:flex;justify-content:space-between;align-items:center;transition:background .15s;}
+      #chatUserList li:hover{background:var(--bg,#f8fafc);}
+      #chatThread{display:flex;flex-direction:column;flex:1;min-height:0;}
+      #chatThreadHeader{padding:8px 12px;background:var(--bg,#f8fafc);border-bottom:1px solid var(--border,#e2e8f0);display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;flex-shrink:0;}
+      #chatBackBtn{background:none;border:none;color:var(--primary,#0ea5e9);cursor:pointer;padding:4px;font-size:14px;}
+      #chatMessages{flex:1;padding:12px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;background:var(--bg,#f8fafc);min-height:0;}
+      .chat-message{max-width:85%;padding:8px 12px;border-radius:12px;font-size:14px;line-height:1.4;word-wrap:break-word;}
+      .chat-message.me{align-self:flex-end;background:var(--primary,#0ea5e9);color:#fff;border-bottom-right-radius:4px;}
+      .chat-message.them{align-self:flex-start;background:#fff;color:var(--text,#1e293b);border:1px solid var(--border,#e2e8f0);border-bottom-left-radius:4px;}
+      .chat-time{font-size:10px;opacity:.65;margin-top:3px;text-align:right;}
+      #chatForm{display:flex;padding:10px;border-top:1px solid var(--border,#e2e8f0);background:var(--card-bg,#fff);gap:8px;flex-shrink:0;}
+      #chatInput{flex:1;border:1px solid var(--border,#e2e8f0);border-radius:20px;padding:8px 14px;outline:none;background:var(--bg,#f8fafc);color:var(--text,#1e293b);font-size:14px;}
+      #chatForm button[type=submit]{background:var(--primary,#0ea5e9);color:#fff;border:none;border-radius:50%;width:36px;height:36px;min-width:36px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;}
+      /* Mobile responsive — bottom sheet style */
+      @media (max-width: 600px) {
+        #chatWidget{bottom:calc(98px + env(safe-area-inset-bottom,0px))!important;right:16px!important;}
+        #chatWindow{
+          position:fixed!important;
+          bottom:calc(82px + env(safe-area-inset-bottom,0px))!important;
+          right:0!important;
+          left:0!important;
+          width:100%!important;
+          height:min(75vh, calc(100vh - 96px - env(safe-area-inset-bottom,0px)))!important;
+          max-height:calc(100vh - 82px - env(safe-area-inset-bottom,0px))!important;
+          border-radius:16px 16px 0 0!important;
+          border-left:none!important;
+          border-right:none!important;
+          border-bottom:none!important;
+        }
+        #chatToggleBtn{width:48px;height:48px;}
+        #chatInput{font-size:16px!important;} /* Ngăn iOS zoom */
+        #chatForm{padding-bottom:calc(10px + env(safe-area-inset-bottom,0px));}
+        #chatUserList li{padding:14px 16px;}
+      }
+
+    </style>
+    <script>
+      if (!localStorage.getItem('hrmToken')) window.location.href = '/login.html';
+    </script>
+  </head>
+  <body>
+    <aside class="sidebar">
+      <div class="brand">
+        <img class="brand-logo" src="/vitalia_logo_chu-den.png" alt="Vitalia" />
+        <div>
+          <strong>HRM Suite</strong>
+          <span>Quản lý nhân sự</span>
+        </div>
+      </div>
+      <nav class="nav" aria-label="Phân hệ">
+        <button class="active" data-view="dashboard">Tổng quan</button>
+        <button data-view="employees">Nhân viên</button>
+        <button data-view="leave">Nghỉ phép</button>
+        <button data-view="attendance">Tăng ca</button>
+        <button data-view="nightShift">Trực đêm</button>
+        <button data-view="attendanceLogs">Log chấm công</button>
+        <button data-view="payroll">Lương</button>
+
+        <button data-view="evaluations">Đánh giá Năng lực</button>
+        <button data-view="comms">Thông báo</button>
+        <button data-view="org">Sơ đồ tổ chức</button>
+      </nav>
+    </aside>
+
+    <main class="shell">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">Vitalia HRM</p>
+          <h1 id="pageTitle">Tổng quan hệ thống</h1>
+        </div>
+        <div class="user-tools">
+          <div class="user-chip">
+            <span class="dot"></span>
+            <span id="activeRoleLabel">Vai trò</span>
+          </div>
+          <button id="logoutBtn" class="badge">Đăng xuất</button>
+        </div>
+      </header>
+
+      <section id="dashboard" class="view active-view">
+        <div class="employee-home" id="employeeHome" hidden>
+          <section class="employee-hero">
+            <div>
+              <p class="eyebrow">Tài khoản nhân viên</p>
+              <h2 id="employeeHomeGreeting">Xin chào</h2>
+              <span id="employeeHomeShift">Thông tin ca làm sẽ hiển thị tại đây.</span>
+            </div>
+          </section>
+          <section class="employee-action-menu" aria-label="Menu thao tác nhanh">
+            <button type="button" data-quick-url="/wifi-checkin.html">
+              <strong>Nhập vai / Xả vai</strong>
+              <span>Chấm công qua WiFi công ty</span>
+            </button>
+            <button type="button" data-quick-view="leave">
+              <strong>Nghỉ phép</strong>
+              <span>Gửi và theo dõi đơn nghỉ phép</span>
+            </button>
+            <button type="button" data-quick-view="attendance">
+              <strong>Tăng ca</strong>
+              <span>Gửi giờ tăng ca để quản lý duyệt</span>
+            </button>
+            <button type="button" data-quick-view="comms">
+              <strong>Thông báo</strong>
+              <span>Xem thông tin nội bộ mới nhất</span>
+            </button>
+          </section>
+          <section class="panel employee-summary-panel">
+            <div class="panel-head">
+              <h2>Tổng hợp thông báo</h2>
+              <span id="employeeNoticeCount"></span>
+            </div>
+            <div class="employee-notice-list" id="employeeNoticeList"></div>
+          </section>
+        </div>
+
+        <div class="employee-home" id="managerHome" hidden>
+          <section class="employee-hero">
+            <div>
+              <p class="eyebrow">Tài khoản trưởng phòng</p>
+              <h2 id="managerHomeGreeting">Xin chào</h2>
+              <span id="managerHomeShift">Thông tin phòng ban sẽ hiển thị tại đây.</span>
+            </div>
+          </section>
+          <section class="employee-action-menu" aria-label="Menu thao tác nhanh của trưởng phòng">
+            <button type="button" data-quick-url="/wifi-checkin.html">
+              <strong>Nhập vai / Xả vai</strong>
+              <span>Chấm công qua WiFi công ty</span>
+            </button>
+            <button type="button" data-quick-view="leave">
+              <strong>Nghỉ phép</strong>
+              <span>Gửi, theo dõi và duyệt đơn của phòng ban</span>
+            </button>
+            <button type="button" data-quick-view="attendance">
+              <strong>Tăng ca</strong>
+              <span>Gửi và duyệt giờ tăng ca của nhân viên</span>
+            </button>
+            <button type="button" data-quick-view="comms">
+              <strong>Thông báo</strong>
+              <span>Xem thông tin nội bộ mới nhất</span>
+            </button>
+          </section>
+          <div class="grid two">
+            <section class="panel employee-summary-panel">
+              <div class="panel-head">
+                <h2>Thông báo cá nhân</h2>
+                <span id="managerNoticeCount"></span>
+              </div>
+              <div class="employee-notice-list" id="managerNoticeList"></div>
+            </section>
+            <section class="panel employee-summary-panel">
+              <div class="panel-head">
+                <h2>Yêu cầu cần phê duyệt</h2>
+                <span id="managerApprovalCount"></span>
+              </div>
+              <div class="employee-notice-list" id="managerApprovalList"></div>
+            </section>
+          </div>
+        </div>
+
+        <div id="adminDashboard">
+          <div class="metrics" id="metrics"></div>
+          <section class="panel safety-panel" id="safetyRiskPanel" hidden>
+            <div class="panel-head">
+              <h2>Cảnh báo rủi ro vận hành</h2>
+              <span id="safetyRiskSummary"></span>
+            </div>
+            <div class="safety-risk-list" id="safetyRiskList"></div>
+          </section>
+          <div class="grid two">
+          <section class="panel" id="pendingPanel">
+            <div class="panel-head">
+              <h2 id="dashboardFocusTitle">Việc cần xử lý</h2>
+              <span id="permissionScope"></span>
+            </div>
+            <div class="permission-grid" id="permissionGrid"></div>
+          </section>
+          <section class="panel" id="directorQueuePanel">
+            <div class="panel-head">
+              <h2 id="pendingPanelTitle">Đơn nghỉ phép chờ duyệt</h2>
+              <span id="pendingLeaveCount"></span>
+            </div>
+            <div class="list" id="pendingLeaves"></div>
+            <div class="table-pager" id="dashboardLeavePager"></div>
+          </section>
+          <section class="panel" id="urgentPanel">
+            <div class="panel-head">
+              <h2>Thông báo khẩn</h2>
+              <span id="alertCount"></span>
+            </div>
+            <div class="list" id="urgentAlerts"></div>
+            <div class="table-pager" id="dashboardAlertPager"></div>
+          </section>
+          </div>
+        </div>
+      </section>
+
+      <section id="org" class="view">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Sơ đồ tổ chức phòng ban</h2>
+            <span id="orgScope">Nhân viên trong phạm vi quản lý</span>
+          </div>
+          <div class="org-directory" id="orgDirectory"></div>
+        </section>
+      </section>
+
+      <section id="employees" class="view">
+        <div class="grid form-table">
+          <div class="modal" id="employeeModal" hidden>
+            <div class="modal-card employee-entry-card">
+          <form class="panel form modal-form" id="employeeForm">
+            <div class="panel-head">
+              <h2 id="employeeFormTitle">Thêm hồ sơ nhân viên</h2>
+              <button class="ghost icon-close" type="button" id="closeEmployeeModal">Đóng</button>
+            </div>
+            <div class="form-section-title">Thông tin cá nhân</div>
+            <label>Họ tên <input name="fullName" required placeholder="Nhập họ tên nhân viên" /></label>
+            <div class="row">
+              <label>Giới tính
+                <select name="gender">
+                  <option value="MALE">Nam</option>
+                  <option value="FEMALE">Nữ</option>
+                  <option value="OTHER">Khác</option>
+                </select>
+              </label>
+              <label>Ngày sinh <input name="dob" type="date" /></label>
+            </div>
+            <div class="row">
+              <label>Số điện thoại <input name="phone" /></label>
+              <label>Email công ty <input name="email" type="email" /></label>
+            </div>
+            <div class="row">
+              <label>Số CCCD <input name="identityNo" /></label>
+              <label>Học vấn <input name="education" placeholder="Cao đẳng / Đại học..." /></label>
+            </div>
+            <div class="row">
+              <label>Chuyên ngành <input name="major" placeholder="Quản trị nhân sự, điều dưỡng, kinh doanh..." /></label>
+            </div>
+            <div class="row">
+              <label>Số CCHN <input name="cchnNo" placeholder="Chứng chỉ hành nghề" /></label>
+              <label>Ngày cấp <input name="cchnIssueDate" type="date" /></label>
+            </div>
+            <div class="form-section-title">Công việc & phân quyền</div>
+            <div class="row">
+              <label>Phòng ban chính <select name="departmentId" data-options="departments"></select></label>
+              <label>Phòng kiêm nhiệm <select multiple name="secondaryDepartmentIds" data-options="departments" size="2" style="height: auto;"></select></label>
+              <label>Ngày vào làm <input name="startDate" type="date" required /></label>
+            </div>
+            <div class="row">
+              <label>Chức vụ <input name="position" required /></label>
+              <label>Cấp bậc
+                <select name="level">
+                  <option>Staff</option>
+                  <option>Senior</option>
+                  <option>Manager</option>
+                  <option>Director</option>
+                </select>
+              </label>
+            </div>
+            <label>Phân quyền phần mềm
+              <select name="systemRole" required>
+                <option value="">Chọn phân quyền</option>
+                <option value="employee">Nhân viên</option>
+                <option value="manager">Trưởng phòng</option>
+            <option value="deputy_manager">Phó phòng</option>
+                <option value="hr_staff">Nhân sự</option>
+                <option value="hr_admin">Admin HR</option>
+                <option value="director">Ban giám đốc</option>
+              </select>
+            </label>
+            <label>Mô tả công việc <textarea name="jobDescription" rows="3" placeholder="Nội dung công việc, trách nhiệm chính, KPI..."></textarea></label>
+            <label>CV apply khi phỏng vấn <textarea name="cvSummary" rows="3" placeholder="Tóm tắt kinh nghiệm, dự án, thế mạnh khi phỏng vấn..."></textarea></label>
+            <div class="form-section-title">Hợp đồng & lịch làm</div>
+            <div class="row">
+              <label>Trạng thái
+                <select name="status">
+                  <option>Đang làm</option>
+                  <option>Thử việc</option>
+                  <option>Nghỉ thai sản</option>
+                  <option>Tạm nghỉ</option>
+                  <option>Đã nghỉ việc</option>
+                </select>
+              </label>
+              <label>Ngày làm trong tuần <input name="workDays" value="1,2,3,4,5" placeholder="1,2,3,4,5" /></label>
+            </div>
+            <div class="row">
+              <label>Phép năm được hưởng <input name="annualLeave" type="number" min="0" step="0.5" value="12" /></label>
+              <label>Phép tồn / chuyển kỳ <input name="leaveCarriedOver" type="number" min="0" step="0.5" value="0" /></label>
+            </div>
+            <label>Tích lũy phép mỗi tháng <input name="leaveAccrualPerMonth" type="number" min="0" step="0.25" placeholder="Tự tính = phép năm / 12" /></label>
+            <div class="row">
+              <label>Loại hợp đồng
+                <select name="contractType">
+                  <option value="probation">Thử việc</option>
+                  <option value="12m">Hợp đồng 12 tháng</option>
+                  <option value="24m">Hợp đồng 24 tháng</option>
+                  <option value="indefinite">Không xác định hạn</option>
+                  <option value="seasonal">Thời vụ</option>
+                </select>
+              </label>
+              <label>Ngày bắt đầu HĐ chính thức <input name="contractStartDate" type="date" /></label>
+              <label>Ngày hết hạn hợp đồng <input name="contractEndDate" type="date" /></label>
+            </div>
+            <div class="row">
+              <label>Kết thúc thử việc <input name="probationEndDate" type="date" /></label>
+              <label>% lương thử việc <input name="probationSalaryPercent" type="number" min="0" max="100" step="1" value="85" /></label>
+            </div>
+            <label>File scan PDF hợp đồng <input name="contractScanPdf" type="file" accept="application/pdf,.pdf" /></label>
+            <div class="row">
+              <label>Giờ vào ca <input name="shiftStart" type="time" value="08:00" /></label>
+              <label>Giờ ra ca <input name="shiftEnd" type="time" value="17:00" /></label>
+            </div>
+            <label>Ngày công chuẩn/tháng <input name="standardWorkDays" type="number" min="1" max="31" step="0.5" value="26" /></label>
+            <div class="row">
+              <label>Cửa sổ check-in (phút) <input name="checkinWindow" type="number" value="30" min="0" /></label>
+              <label>Cửa sổ check-out (phút) <input name="checkoutWindow" type="number" value="30" min="0" /></label>
+            </div>
+            <div class="form-section-title">Lương & phụ cấp</div>
+            <div class="row">
+              <label>Loại lương
+                <select name="salaryType">
+                  <option value="monthly">Lương tháng</option>
+                  <option value="hourly">Theo giờ</option>
+                  <option value="shift">Theo ca</option>
+                </select>
+              </label>
+              <label>Lương cơ bản <input name="baseSalary" type="text" min="0" step="1" inputmode="numeric" placeholder="18000000" /></label>
+              <label>KPI cố định <input name="kpiAmount" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+            </div>
+            <div class="row">
+              <label>Phụ cấp ăn trưa <input name="allowanceMeal" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+              <label>Phụ cấp điện thoại <input name="allowancePhone" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+            </div>
+            <div class="row">
+              <label>Phụ cấp xăng xe <input name="allowanceTransport" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+              <label>Phụ cấp trang phục <input name="allowanceUniform" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+            </div>
+            <div class="row">
+              <label>Phụ cấp độc hại <input name="allowanceHazard" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+              <label>Phụ cấp khác <input name="allowanceOther" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+            </div>
+            <div class="row">
+              <label>Thưởng mặc định <input name="bonusAmount" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+              <label>Hoa hồng mặc định <input name="commissionAmount" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+            </div>
+            <label>Ghi chú phụ cấp <input name="allowanceNote" placeholder="Điều kiện hưởng phụ cấp, thời điểm chi trả..." /></label>
+            <div class="row">
+              <label>HS tăng ca (Ngày thường) <input name="overtimeRateWeekday" type="number" min="1" step="0.1" placeholder="Mặc định: 1.5" /></label>
+              <label>HS tăng ca (Nghỉ hằng tuần) <input name="overtimeRateWeeklyDayOff" type="number" min="1" step="0.1" placeholder="Mặc định: 2.0" /></label>
+            </div>
+            <div class="row">
+              <label>HS tăng ca (Lễ/Tết) <input name="overtimeRatePublicHoliday" type="number" min="1" step="0.1" placeholder="Mặc định: 3.0" /></label>
+              <label>HS tăng ca (Nghỉ có lương) <input name="overtimeRatePaidLeaveDay" type="number" min="1" step="0.1" placeholder="Mặc định: 3.0" /></label>
+            </div>
+            <div class="row">
+              <label>Ti&#7873;n tr&#7921;c &#273;&#234;m/gi&#7901; <input name="nightShiftRate" type="text" min="0" step="1" inputmode="numeric" value="0" placeholder="VD: 50000" /></label>
+              <label>Tr&#7915;/ph&#250;t &#273;i mu&#7897;n <input name="lateDeductPerMin" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+            </div>
+            <div class="row">
+              <label>Mức lương đóng BHXH <input name="insuranceSalary" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+              <label>Trừ/ngày nghỉ không phép <input name="absentDeduct" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+            </div>
+            <div class="row">
+              <label>% BHXH <input name="socialInsurancePercent" type="number" min="0" step="0.1" value="8" /></label>
+              <label>% BHYT <input name="healthInsurancePercent" type="number" min="0" step="0.1" value="1.5" /></label>
+            </div>
+            <div class="row">
+              <label>% BHTN <input name="unemploymentInsurancePercent" type="number" min="0" step="0.1" value="1" /></label>
+              <label>Thuế TNCN tham khảo <input name="personalIncomeTax" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+            </div>
+            <div class="row">
+              <label>Số người phụ thuộc <input name="numberOfDependents" type="number" min="0" step="1" value="0" /></label>
+              <label>Tạm ứng <input name="advancePayment" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+            </div>
+            <div class="row">
+              <label>Vùng lương tối thiểu
+                <select name="minimumWageRegion">
+                  <option value="I">Vùng I</option>
+                  <option value="II">Vùng II</option>
+                  <option value="III">Vùng III</option>
+                  <option value="IV">Vùng IV</option>
+                </select>
+              </label>
+              <label>Cam kết thuế thử việc
+                <select name="pitCommitmentAvailable">
+                  <option value="false">Không có</option>
+                  <option value="true">Có</option>
+                </select>
+              </label>
+            </div>
+            <label class="check"><input name="insuranceApplicable" type="checkbox" checked /> Thuộc diện đóng bảo hiểm bắt buộc</label>
+            <label>Khấu trừ khác <input name="otherDeduction" type="text" min="0" step="1" inputmode="numeric" value="0" /></label>
+            <label>Lương gross dự kiến <input name="salaryGross" type="text" min="0" step="1" inputmode="numeric" placeholder="Tự tính nếu để trống" /></label>
+            <div class="form-actions-sticky"><button class="primary" id="employeeSubmitButton" type="submit">Lưu nhân viên</button></div>
+          </form>
+            </div>
+          </div>
+          <section class="panel employee-list-panel">
+            <div class="panel-head">
+              <h2>Danh sách nhân viên</h2>
+              <div class="employee-panel-tools">
+                <input class="search" id="employeeSearch" placeholder="Tìm tên, mã, phòng ban..." />
+                <button class="ghost" id="resetAnnualLeaveBtn" type="button" style="margin-right: 8px">Reset phép năm</button>
+                <button class="primary" id="openEmployeeModal" type="button">Thêm hồ sơ</button>
+              </div>
+            </div>
+            <div class="table-wrap"><div id="employeeTable" class="employee-directory"></div></div>
+            <div class="table-pager" id="employeePager"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="contracts" class="view">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Hợp đồng lao động</h2>
+            <div class="employee-panel-tools">
+              <input class="search" id="contractSearch" placeholder="Tìm hợp đồng, nhân viên, phòng ban..." />
+              <span id="contractScope">Tài khoản nhân viên</span>
+            </div>
+          </div>
+          <div class="contract-list" id="contractList"></div>
+          <div class="table-pager" id="contractPager"></div>
+        </section>
+      </section>
+
+      <section id="leave" class="view">
+        <div class="grid form-table">
+          <form class="panel form" id="leaveForm">
+            <div class="panel-head"><h2>Đăng ký nghỉ phép</h2></div>
+            <label>Nhân viên <select name="employeeId" data-options="employees"></select></label>
+            <label>Loại phép <select name="leaveTypeId" data-options="leaveTypes"></select></label>
+            <label>Trưởng phòng duyệt <select name="managerId" data-options="managers" required></select></label>
+            <div class="row">
+              <label>Từ ngày <input name="startDate" type="date" required /></label>
+              <label>Đến ngày <input name="endDate" type="date" required /></label>
+            </div>
+            <div class="checks">
+              <label><input name="halfStart" type="checkbox" /> Buổi sáng (4 giờ đầu)</label>
+              <label><input name="halfEnd" type="checkbox" /> Buổi chiều (4 giờ cuối)</label>
+            </div>
+            <label>Lý do <textarea name="reason" required rows="4" placeholder="Nhập lý do nghỉ phép"></textarea></label>
+            <div class="hint" id="leaveBalanceBox">Chọn nhân viên để xem số dư phép.</div>
+            <button class="primary" type="submit">Gửi đơn</button>
+          </form>
+          <section class="panel">
+            <div class="panel-head">
+              <div><h2 id="leaveTableTitle" style="display:inline;margin-right:16px">Duyệt đơn nghỉ phép</h2><span id="leaveTableScope">Quản lý / HR</span></div>
+              <input class="search" id="leaveSearch" placeholder="Tìm kiếm đơn nghỉ phép..." style="margin-left:auto" />
+            </div>
+            <div class="table-wrap"><table id="leaveTable"></table></div>
+            <div class="table-pager" id="leavePager"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="attendance" class="view">
+        <div class="grid form-table">
+          <section class="panel employee-wifi-card" id="employeeWifiCard" hidden>
+            <div class="panel-head">
+              <h2>Chấm công WiFi</h2>
+              <span>Tự phục vụ</span>
+            </div>
+            <div class="wifi-card-body">
+              <p>Nhân viên chấm công bằng điện thoại khi kết nối WiFi công ty. Trường hợp lỗi thiết bị hoặc sự cố mạng, HR sẽ ghi nhận thủ công và log vẫn hiển thị tại đây.</p>
+              <a href="/wifi-checkin.html" target="_blank" class="primary as-link">Mở cổng chấm công WiFi</a>
+            </div>
+          </section>
+          <form class="panel form" id="attendanceForm">
+            <div class="panel-head">
+              <h2>Ghi nhận chấm công</h2>
+              <a href="/wifi-checkin.html" target="_blank" class="badge ok" style="text-decoration:none;">Chuyển tới Cổng Chấm công Wifi &rarr;</a>
+            </div>
+            <label>Nhân viên <select name="employeeId" data-options="employees"></select></label>
+            <div class="row">
+              <label>Ngày <input name="date" type="date" required /></label>
+              <label>Phương thức <input name="mode" value="Trưởng phòng nhập thủ công" readonly /></label>
+            </div>
+            <div class="row">
+              <label>Check-in <input name="checkIn" type="time" /></label>
+              <label>Check-out <input name="checkOut" type="time" /></label>
+            </div>
+            <label>Ghi chú <textarea name="note" rows="3" placeholder="Lý do nếu nhập thủ công"></textarea></label>
+            <button class="primary" type="submit">Lưu chấm công</button>
+          </form>
+          <section class="panel" id="attendanceLogPanel">
+            <div class="panel-head">
+              <h2>Log chấm công</h2>
+              <div class="employee-panel-tools">
+                <input class="search" id="attendanceLogSearch" placeholder="Tìm nhân viên, ngày, IP, thiết bị..." />
+                <span id="attendanceLogCount">Hôm nay và lịch sử</span>
+              </div>
+            </div>
+            <div class="table-wrap"><table id="attendanceTable"></table></div>
+            <div class="table-pager" id="attendanceDayPager"></div>
+          </section>
+          <section class="panel" id="deviceRegistryPanel" hidden>
+            <div class="panel-head">
+              <h2>Thiết bị chấm công</h2>
+              <div class="employee-panel-tools">
+                <input class="search" id="deviceRegistrySearch" placeholder="Tìm nhân viên, mã, phòng ban, thiết bị..." />
+                <span id="deviceRegistryCount">0 thiết bị</span>
+              </div>
+            </div>
+            <div class="table-wrap"><table id="deviceRegistryTable"></table></div>
+            <div class="table-pager" id="deviceRegistryPager"></div>
+          </section>
+                
+          <form class="panel form" id="overtimeForm">
+            <div class="panel-head"><h2>Đăng ký tăng ca</h2></div>
+            <label>Nhân viên <select name="employeeId" data-options="employees"></select></label>
+            <label>Trưởng phòng duyệt <select name="managerId" data-options="managers" required></select></label>
+            <div class="row">
+              <label>Ngày <input name="date" type="date" required /></label>
+              <label>Lý do <input name="reason" required placeholder="Lý do tăng ca" /></label>
+            </div>
+            <div class="row">
+              <label>Công việc <input name="overtimeTask" required placeholder="Việc cần hoàn thành" /></label>
+              <label>Địa điểm <input name="overtimeLocation" required placeholder="Khoa/phòng hoặc cơ sở" /></label>
+            </div>
+            <div class="row">
+              <label>Loại ngày
+                <select name="dayType" required>
+                  <option value="weekday">Ngày làm việc</option>
+                  <option value="weekly_day_off">Ngày nghỉ hằng tuần</option>
+                  <option value="public_holiday">Ngày lễ/tết</option>
+                  <option value="paid_leave_day">Ngày nghỉ có hưởng lương</option>
+                </select>
+              </label>
+              <label>Nghỉ giữa ca <input name="breakMinutes" type="number" value="0" min="0" step="15" /></label>
+            </div>
+            <div class="row">
+              <label>Bắt đầu <select name="startTime" data-overtime-time="start" required></select></label>
+              <label>Kết thúc <select name="endTime" data-overtime-time="end" required></select></label>
+            </div>
+            <button class="primary" type="submit">Gửi tăng ca</button>
+          </form>
+          <section class="panel overtime-review-panel">
+            <div class="panel-head">
+              <div><h2 id="overtimeTableTitle" style="display:inline;margin-right:16px">Duyệt tăng ca</h2><span id="overtimeTableScope">Admin HR / Quản lý</span></div>
+              <input class="search" id="overtimeSearch" placeholder="Tìm kiếm đơn tăng ca..." style="margin-left:auto" />
+            </div>
+            <div class="table-wrap"><table id="overtimeTable"></table></div>
+            <div class="table-pager" id="overtimePager"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="attendanceLogs" class="view">
+        <div class="grid form-table" id="attendanceLogsGrid"></div>
+      </section>
+
+      <section id="payroll" class="view">
+        <div class="payroll-actions standalone" id="payrollQuickActions"></div>
+        <section class="panel payroll-month-tools" id="payrollMonthTools">
+          <div class="panel-head">
+            <h2>Phân loại lương theo tháng</h2>
+            <div class="employee-panel-tools">
+              <input id="payrollMonthFilter" type="month" />
+              <button class="ghost" id="payrollMonthClear" type="button">Tất cả</button>
+              <button class="ghost" id="payrollMonthFinalize" type="button">Chốt lương tháng</button>
+              <button class="primary" id="payrollMonthExport" type="button">Xuất Excel đã xác nhận</button>
+            </div>
+          </div>
+        </section>
+        <div class="grid form-table">
+          <form class="panel form" id="payrollAutoForm">
+            <div class="panel-head"><h2>Tính lương tự động</h2><span>Công từ log WiFi · OT từ đơn đã duyệt</span></div>
+            <label>Tháng tính lương <input name="month" type="month" required /></label>
+            <label>Nhân viên
+              <select name="employeeId" data-options="employees">
+                <option value="">Tất cả nhân viên đang làm</option>
+              </select>
+            </label>
+            <div class="hint">Hệ thống dùng log WiFi để tính ngày công/đi muộn/về sớm. Tiền tăng ca chỉ lấy từ các đơn tăng ca đã được duyệt.</div>
+            <button class="primary" type="submit">Chạy tính lương</button>
+          </form>
+          <form class="panel form" id="paidHolidayForm">
+            <div class="panel-head"><h2>Nghỉ lễ / nghỉ bù hưởng lương</h2><span>Cấu hình theo tháng</span></div>
+            <label>Tháng áp dụng <input name="month" type="month" required /></label>
+            <label>Danh sách ngày nghỉ
+              <textarea name="holidays" rows="6" placeholder="2026-09-02 | Quốc khánh&#10;2026-09-03 | Nghỉ bù Quốc khánh"></textarea>
+            </label>
+            <div class="hint">Mỗi dòng gồm ngày và tên ngày nghỉ. Khi chạy tính lương, hệ thống tự cộng các ngày này vào công hưởng lương nếu nhân viên chưa chấm công ngày đó.</div>
+            <div class="paid-holiday-preview" id="paidHolidayPreview"></div>
+            <button class="primary" type="submit">Lưu ngày nghỉ hưởng lương</button>
+          </form>
+          <section class="panel payroll-workflow">
+            <div class="panel-head">
+              <div class="filter-group">
+                <h2>Bảng lương</h2>
+                <input type="text" id="payrollSearchInput" placeholder="Tìm tên/phòng ban..." style="padding: 4px 8px; width: 180px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text);">
+                <button type="button" class="primary" id="bulkSendPayrollBtn" style="display: none; padding: 4px 12px; margin-left: 8px;">Gửi hàng loạt cho nhân viên</button>
+              </div>
+              <span>HR lập nháp → Gửi nhân viên kiểm tra → HR xử lý phản hồi → Xuất file đã xác nhận</span>
+            </div>
+            <div class="table-wrap"><table id="payrollTable"></table></div>
+            <div class="table-pager" id="payrollPager"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="recruitment" class="view">
+        <div class="grid form-table">
+          <form class="panel form" id="candidateForm">
+            <div class="panel-head"><h2>Thêm ứng viên</h2></div>
+            <label>Họ tên <input name="fullName" required /></label>
+            <label>Vị trí ứng tuyển <input name="position" required /></label>
+            <div class="row">
+              <label>Điện thoại <input name="phone" /></label>
+              <label>Email <input name="email" type="email" /></label>
+            </div>
+            <div class="row">
+              <label>Pipeline
+                <select name="stage">
+                  <option>Nộp hồ sơ</option>
+                  <option>Phỏng vấn vòng 1</option>
+                  <option>Phỏng vấn vòng 2</option>
+                  <option>Offer</option>
+                  <option>Từ chối</option>
+                </select>
+              </label>
+              <label>Điểm đánh giá <input name="score" type="number" min="0" max="100" value="0" /></label>
+            </div>
+            <label>Nhận xét <textarea name="note" rows="3"></textarea></label>
+            <button class="primary" type="submit">Lưu ứng viên</button>
+          </form>
+          <section class="panel">
+            <div class="panel-head"><h2>Pipeline tuyển dụng</h2><span>CV và phỏng vấn</span></div>
+            <div class="table-wrap"><table id="candidateTable"></table></div>
+            <div class="table-pager" id="candidatePager"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="training" class="view">
+        <div class="grid form-table">
+          <form class="panel form" id="trainingForm">
+            <div class="panel-head"><h2>Tạo khóa học</h2></div>
+            <label>Tiêu đề <input name="title" required /></label>
+            <div class="row">
+              <label>Danh mục <input name="category" placeholder="Bắt buộc / Kỹ năng" /></label>
+              <label>Người hướng dẫn <input name="owner" /></label>
+            </div>
+            <div class="row">
+              <label>Thời lượng giờ <input name="durationHours" type="number" min="0" step="0.5" /></label>
+              <label>Điểm đạt <input name="passScore" type="number" min="0" max="100" /></label>
+            </div>
+            <button class="primary" type="submit">Lưu khóa học</button>
+          </form>
+          <section class="panel">
+            <div class="panel-head"><h2>Th&#432; vi&#7879;n &#273;&#224;o t&#7841;o</h2><span>Theo d&#245;i ph&#225;t tri&#7875;n</span></div>
+            <div class="table-wrap"><table id="trainingTable"></table></div>
+            <div class="table-pager" id="trainingPager"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="evaluations" class="view">
+        <div class="view-header-row" style="margin-bottom: 24px;">
+          <div></div>
+          <div style="display: flex; gap: 8px;">
+            <button class="ghost eval-hr-only" id="btnCreateSingleEvaluation">+ T&#7841;o cho 1 NV</button>
+            <button class="primary eval-hr-only" id="btnCreateEvaluationCycle">+ T&#7841;o &#273;&#7907;t h&#224;ng lo&#7841;t</button>
+          </div>
+        </div>
+        <div class="dashboard-grid" style="grid-template-columns: 1fr;">
+          <section class="panel">
+            <div class="panel-head"><h2>Phi&#7871;u &#273;&#225;nh gi&#225; c&#7911;a t&#244;i</h2></div>
+            <div class="table-wrap"><table id="myEvaluationsTable"></table></div>
+          </section>
+          <section class="panel" id="managerEvaluationsSection" style="display: none;">
+            <div class="panel-head"><h2>Phi&#7871;u ch&#7901; Qu&#7843;n l&#253; / HR x&#7917; l&#253;</h2></div>
+            <div class="table-wrap"><table id="managerEvaluationsTable"></table></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="comms" class="view">
+        <div class="page-tabs" id="commsTabs" role="tablist" aria-label="Th&#244;ng b&#225;o">
+          <button class="active" type="button" data-comms-page="compose">So&#7841;n th&#244;ng b&#225;o</button>
+          <button type="button" data-comms-page="board">B&#7843;ng tin n&#7897;i b&#7897;</button>
+        </div>
+        <div class="grid form-table">
+          <form class="panel form comms-page-panel" id="notificationForm" data-comms-panel="compose">
+            <div class="panel-head"><h2>G&#7917;i th&#244;ng b&#225;o</h2></div>
+            <label>Ti&#234;u &#273;&#7873; <input name="title" required /></label>
+            <div class="row">
+              <label>Ng&#432;&#7901;i nh&#7853;n
+                <select name="audience">
+                  <option>To&#224;n c&#244;ng ty</option>
+                  <option>Theo ph&#242;ng ban</option>
+                  <option>C&#225; nh&#226;n</option>
+                </select>
+              </label>
+              <label>K&#234;nh
+                <select name="channel">
+                  <option>In-app</option>
+                  <option>In-app + Email</option>
+                  <option>Push notification + Email</option>
+                  <option>SMS</option>
+                </select>
+              </label>
+            </div>
+            <label>N&#7897;i dung <textarea name="content" rows="5" required></textarea></label>
+            <button class="primary" type="submit">G&#7917;i th&#244;ng b&#225;o</button>
+          </form>
+          <section class="panel comms-page-panel" data-comms-panel="board">
+            <div class="panel-head"><h2>B&#7843;ng tin n&#7897;i b&#7897;</h2><span>Th&#244;ng b&#225;o g&#7847;n &#273;&#226;y</span></div>
+            <div class="table-wrap"><table id="notificationTable"></table></div>
+            <div class="table-pager" id="notificationPager"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="nightShift" class="view">
+        <div class="view-header">
+          <h1>&#272;&#259;ng k&#253; tr&#7921;c &#273;&#234;m</h1>
+        </div>
+        <div class="view-content">
+          <form class="panel form" id="nightShiftForm">
+            <div class="panel-head"><h2>&#272;&#259;ng k&#253; tr&#7921;c &#273;&#234;m</h2></div>
+            <div class="row">
+              <label>H&#7891; s&#417; <select name="employeeId" data-options="employees"></select></label>
+              <label>Ng&#224;y tr&#7921;c <input type="date" name="date" required /></label>
+            </div>
+            <label>Tr&#432;&#7903;ng ph&#242;ng duy&#7879;t <select name="managerId" data-options="managers" required></select></label>
+            <div class="row">
+              <label>C&#244;ng vi&#7879;c <input name="task" required placeholder="Vi&#7879;c c&#7847;n ho&#224;n th&#224;nh" /></label>
+              <label>&#272;&#7883;a &#273;i&#7875;m <input name="location" required placeholder="Khoa/ph&#242;ng ho&#7863;c c&#417; s&#7903;" /></label>
+            </div>
+            <label>L&#253; do <input name="reason" required placeholder="L&#253; do tr&#7921;c &#273;&#234;m" /></label>
+            <div class="row">
+              <label>B&#7855;t &#273;&#7847;u 
+                <select name="startTime" required>
+                  <option value="">-- Ch&#7885;n gi&#7901; --</option>
+                  <option value="17:00">17:00</option>
+                  <option value="18:00">18:00</option>
+                  <option value="19:00">19:00</option>
+                  <option value="20:00">20:00</option>
+                  <option value="21:00">21:00</option>
+                  <option value="22:00">22:00</option>
+                  <option value="23:00">23:00</option>
+                  <option value="00:00">00:00</option>
+                  <option value="01:00">01:00</option>
+                  <option value="02:00">02:00</option>
+                </select>
+              </label>
+              <label>K&#7871;t th&#250;c 
+                <select name="endTime" required>
+                  <option value="">-- Ch&#7885;n gi&#7901; --</option>
+                  <option value="22:00">22:00</option>
+                  <option value="23:00">23:00</option>
+                  <option value="00:00">00:00</option>
+                  <option value="01:00">01:00</option>
+                  <option value="02:00">02:00</option>
+                  <option value="03:00">03:00</option>
+                  <option value="04:00">04:00</option>
+                  <option value="05:00">05:00</option>
+                  <option value="06:00">06:00</option>
+                  <option value="07:00">07:00</option>
+                </select>
+              </label>
+            </div>
+            <div class="actions">
+              <button class="primary" type="submit">Gửi đơn trực đêm</button>
+            </div>
+          </form>
+          <section class="panel overtime-review-panel">
+            <div class="panel-head">
+              <h2 id="nightShiftTableTitle">Duyệt trực đêm</h2>
+            </div>
+            <div class="table-wrap"><table id="nightShiftTable">
+              <thead>
+                <tr>
+                  <th>Nhân viên</th>
+                  <th>Ngày</th>
+                  <th>Giờ</th>
+                  <th>Tổng giờ</th>
+                  <th>Lý do</th>
+                  <th>Trạng thái</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="nightShiftTableBody"></tbody>
+            </table></div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <div class="modal" id="employeeDetailModal" hidden>
+      <div class="modal-card employee-detail-card">
+        <section class="panel employee-detail-panel">
+          <div class="panel-head">
+            <div>
+              <h2 id="employeeDetailName">Chi tiết nhân viên</h2>
+              <span id="employeeDetailMeta"></span>
+            </div>
+            <button class="ghost" type="button" id="editEmployeeDetail">Chỉnh sửa</button>
+            <button class="ghost icon-close" type="button" id="closeEmployeeDetail">Đóng</button>
+          </div>
+          <div class="employee-detail-tabs" role="tablist">
+            <button class="active" type="button" data-employee-tab="personal">Thông tin cá nhân</button>
+            <button type="button" data-employee-tab="job">Mô tả công việc</button>
+            <button type="button" data-employee-tab="salary">Lương</button>
+            <button type="button" data-employee-tab="attendance">Chấm công</button>
+            <button type="button" data-employee-tab="settings">Cài đặt</button>
+          </div>
+          <div class="employee-detail-body" id="employeeDetailBody"></div>
+        </section>
+      </div>
+    </div>
+
+    <div class="modal" id="contractDetailModal" hidden>
+      <div class="modal-card employee-detail-card contract-detail-card">
+        <section class="panel employee-detail-panel">
+          <div class="panel-head">
+            <div>
+              <h2 id="contractDetailTitle">Chi tiết hợp đồng</h2>
+              <span id="contractDetailMeta"></span>
+            </div>
+            <button class="ghost icon-close" type="button" id="closeContractDetail">Đóng</button>
+          </div>
+          <div class="employee-detail-body contract-detail-body" id="contractDetailBody"></div>
+        </section>
+      </div>
+    </div>
+
+    <div class="modal" id="payrollDetailModal" hidden>
+      <div class="modal-card employee-detail-card payroll-detail-card">
+        <section class="panel employee-detail-panel">
+          <div class="panel-head">
+            <div>
+              <h2 id="payrollDetailTitle">Chi tiết bảng lương</h2>
+              <span id="payrollDetailMeta"></span>
+            </div>
+            <button class="ghost icon-close" type="button" id="closePayrollDetail">Đóng</button>
+          </div>
+          <div class="employee-detail-body payroll-detail-body" id="payrollDetailBody"></div>
+        </section>
+      </div>
+    </div>
+
+    <div class="modal" id="evaluationModal" hidden>
+      <div class="modal-card" style="width: 800px; max-width: 95vw;">
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 id="evaluationModalTitle">Đánh giá Năng lực</h2>
+              <span id="evaluationModalMeta"></span>
+            </div>
+            <button class="ghost icon-close" type="button" id="closeEvaluationModal">Đóng</button>
+          </div>
+          <form class="panel form" id="evaluationForm" style="padding: 16px;">
+            <input type="hidden" name="evaluationId" id="evaluationIdInput" />
+            <div id="evaluationChecklistContainer"></div>
+            <div id="evaluationResultSection" style="display: none; margin-top: 16px; padding: 12px; background: var(--bg-soft); border-radius: 8px;">
+              <h3>Kết quả đánh giá</h3>
+              <p>Điểm trung bình Nhân viên: <strong id="evalResEmp">0</strong> / 10</p>
+              <p>Điểm trung bình Quản lý: <strong id="evalResMgr">0</strong> / 10</p>
+              <p>Điểm Tổng kết (QL 70% / NV 30%): <strong id="evalResFinal" style="color: var(--primary);">0</strong> / 10</p>
+              <p>Hệ thống nhận xét: <strong id="evalResRemark" style="color: var(--primary);"></strong></p>
+            </div>
+            <button class="primary" type="submit" id="submitEvaluationBtn" style="margin-top: 16px;">Nộp đánh giá</button>
+          </form>
+        </section>
+      </div>
+    </div>
+
+    <!-- Chat Widget -->
+    <div id="chatWidget" class="chat-widget" style="display: none;">
+      <button id="chatToggleBtn" class="chat-toggle-btn" aria-label="Mở khung chat">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
+        <span id="chatUnreadBadge" class="chat-unread-badge" style="display: none;">0</span>
+      </button>
+      <div id="chatWindow" class="chat-window" style="display: none;">
+        <div class="chat-header">
+          <div class="chat-header-title">Trò chuyện với HR</div>
+          <button id="chatCloseBtn" class="chat-close-btn">&times;</button>
+        </div>
+        <div id="chatAdminList" class="chat-admin-list" style="display: none;">
+          <div class="chat-list-title">Tin nhắn nhân viên</div>
+          <ul id="chatUserList"></ul>
+        </div>
+        <div id="chatThread" class="chat-thread">
+          <div class="chat-thread-header" id="chatThreadHeader" style="display: none;">
+            <button id="chatBackBtn" class="chat-btn-back">❮</button>
+            <span id="chatActiveUserName"></span>
+          </div>
+          <div id="chatMessages" class="chat-messages"></div>
+          <form id="chatForm" class="chat-form">
+            <input type="text" id="chatInput" placeholder="Nhập tin nhắn..." autocomplete="off" required>
+            <button type="submit" aria-label="Gửi"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg></button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" role="status"></div>
+    <script src="/app.js?v=20260714-eval-fix-v11"></script>
+  </body>
+</html>

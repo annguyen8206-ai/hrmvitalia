@@ -1,0 +1,20 @@
+<?php
+return [
+    'db_host' => 'localhost',
+    'db_port' => 3306,
+    'db_name' => 'vnlmxujrhosting_hrm',
+    'db_user' => 'vnlmxujrhosting_hrm_user',
+    'db_password' => 'CHANGE_ME',
+    'state_table' => 'hrm_state',
+    'office_ips' => [],
+    'allow_local_ips' => false,
+    'auto_register_devices' => false,
+    'require_mobile_device' => true,
+    'trust_proxy' => false,
+    'contract_cron_token' => getenv('CONTRACT_CRON_TOKEN') ?: '',
+    'backup_policy_confirmed' => false,
+    'backup_last_run_at' => '',
+    'backup_last_restore_test_at' => '',
+    'backup_location' => '',
+    'backup_retention_days' => 0,
+];

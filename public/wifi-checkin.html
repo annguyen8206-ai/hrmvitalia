@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Chấm công - Vitalia HRM</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="icon" href="/favicon.ico?v=20260611-header-logo-icon-fix" sizes="any" />
+    <link rel="icon" type="image/png" href="/favicon-32.png?v=20260611-header-logo-icon-fix" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20260611-header-logo-icon-fix" />
+    <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/wifi.css?v=20260630-iphone-capture-btn-fix" />
+  </head>
+  <body>
+    <main class="phone-shell attendance-minimal">
+      <section class="card" id="loginPanel">
+        <h2>Đăng nhập</h2>
+        <label>Mã nhân viên
+          <input id="employeeCode" autocomplete="username" placeholder="Mã nhân viên" />
+        </label>
+        <label>Mật khẩu
+          <input id="password" type="password" autocomplete="current-password" />
+        </label>
+        <button id="loginBtn" class="primary">Đăng nhập</button>
+        <button type="button" id="firstPasswordBtn" class="ghost" hidden>Đặt mật khẩu lần đầu</button>
+      </section>
+
+      <section class="card attendance-only" id="attendancePanel" hidden>
+        <div class="summer-badge">
+          <span>Mùa hè rực rỡ</span>
+          <strong>Sẵn sàng nhập vai hôm nay</strong>
+        </div>
+        <div class="btn-group">
+          <button id="checkinBtn" class="primary checkin-btn">
+            <small>Nhập vai</small>
+          </button>
+          <button id="checkoutBtn" class="primary checkout-btn">
+            <small>Xả vai</small>
+          </button>
+        </div>
+      </section>
+
+      <section class="selfie-modal" id="selfieModal" hidden>
+        <div class="selfie-card">
+          <video id="selfieVideo" autoplay playsinline muted></video>
+          <canvas id="selfieCanvas" hidden></canvas>
+          <div class="selfie-actions">
+            <button id="captureSelfieBtn" class="primary" type="button">Chụp ảnh</button>
+            <button id="cancelSelfieBtn" class="secondary" type="button">Hủy</button>
+          </div>
+        </div>
+      </section>
+
+      <div id="statusMessage" class="status-message" hidden></div>
+    </main>
+
+    <script src="/wifi.js?v=20260611-summer-roleplay"></script>
+  </body>
+</html>

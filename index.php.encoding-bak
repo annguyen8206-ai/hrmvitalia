@@ -1,0 +1,2130 @@
+﻿<?php
+declare(strict_types=1);
+
+date_default_timezone_set('Asia/Ho_Chi_Minh');
+
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+$configPath = __DIR__ . '/config.php';
+$config = file_exists($configPath) ? require $configPath : require __DIR__ . '/config.example.php';
+
+function respond(int $status, mixed $data): never {
+    http_response_code($status);
+    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+function request_path(): string {
+    $path = $_GET['path'] ?? '';
+    if ($path !== '') return '/api' . $path;
+    $uriPath = parse_url($_SERVER['REQUEST_URI'] ?? '/api', PHP_URL_PATH) ?: '/api';
+    if ($uriPath === '/hrm') return '/api';
+    if (str_starts_with($uriPath, '/hrm/')) return '/api/' . substr($uriPath, 5);
+    return $uriPath;
+}
+
+function body_json(): array {
+    $raw = file_get_contents('php://input') ?: '';
+    if ($raw === '') return [];
+    $data = json_decode($raw, true);
+    return is_array($data) ? $data : [];
+}
+
+function pdo_conn(array $config): PDO {
+    $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $config['db_host'], (int)$config['db_port'], $config['db_name']);
+    return new PDO($dsn, $config['db_user'], $config['db_password'], [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+    ]);
+}
+
+function id_for(string $prefix): string {
+    return $prefix . strtoupper(bin2hex(random_bytes(4)));
+}
+
+function read_state(PDO $pdo, string $table): array {
+    $pdo->exec("CREATE TABLE IF NOT EXISTS `$table` (id VARCHAR(64) NOT NULL PRIMARY KEY, data LONGTEXT NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+    $stmt = $pdo->query("SELECT data FROM `$table` WHERE id = 'main' LIMIT 1");
+    $row = $stmt->fetch();
+    if (!$row) respond(500, ['error' => 'ChÆ°a cÃ³ dá»¯ liá»‡u HRM trong báº£ng hrm_state. Cáº§n import dá»¯ liá»‡u ban Ä‘áº§u trÆ°á»›c khi cháº¡y PHP.']);
+    $db = json_decode((string)$row['data'], true);
+    if (!is_array($db)) respond(500, ['error' => 'Dá»¯ liá»‡u HRM trong MySQL khÃ´ng há»£p lá»‡.']);
+    foreach (['adminAccounts','sessions','departments','employees','leaveTypes','leaveRequests','attendanceLogs','urgentAlerts','overtimeRequests','salaryAdjustments','payrollRecords','employeeContracts','candidates','trainings','notifications','auditLogs','deviceRequests','companyNetworks','allowanceTypes','insurancePolicies'] as $key) {
+        if (!isset($db[$key]) || !is_array($db[$key])) $db[$key] = [];
+    }
+    if (!isset($db['systemJobs']) || !is_array($db['systemJobs'])) $db['systemJobs'] = [];
+    if (!count($db['insurancePolicies'])) $db['insurancePolicies'] = default_insurance_policies();
+    return $db;
+}
+
+function write_state(PDO $pdo, string $table, array $db): void {
+    $stmt = $pdo->prepare("INSERT INTO `$table` (id, data) VALUES ('main', :data) ON DUPLICATE KEY UPDATE data = VALUES(data)");
+    $stmt->execute([':data' => json_encode($db, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+}
+
+function verify_password(string $password, ?string $stored): bool {
+    if (!$stored) return false;
+    $parts = explode('$', $stored);
+    if (count($parts) !== 5 || $parts[0] !== 'pbkdf2') return false;
+    [, $algo, $rounds, $salt, $expected] = $parts;
+    $actual = hash_pbkdf2($algo, $password, $salt, (int)$rounds, 64, false);
+    return hash_equals($expected, $actual);
+}
+
+function hash_password(string $password): string {
+    $salt = bin2hex(random_bytes(16));
+    $hash = hash_pbkdf2('sha256', $password, $salt, 120000, 64, false);
+    return "pbkdf2\$sha256\$120000\$$salt\$$hash";
+}
+
+function issue_session(array &$db, array $account): string {
+    $sid = id_for('S');
+    $db['sessions'][] = [
+        'id' => $sid,
+        'userId' => $account['id'],
+        'role' => $account['role'],
+        'accountType' => $account['accountType'],
+        'expiresAt' => (new DateTimeImmutable('+720 hours'))->format(DateTimeInterface::ATOM),
+        'createdAt' => date(DATE_ATOM),
+    ];
+    return base64_encode(json_encode(['sid' => $sid], JSON_UNESCAPED_SLASHES));
+}
+
+function auth_header(): string {
+    $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
+    if (!$auth && function_exists('apache_request_headers')) {
+        $headers = apache_request_headers();
+        foreach ($headers as $key => $value) {
+            if (strtolower((string)$key) === 'authorization') return (string)$value;
+        }
+    }
+    return (string)$auth;
+}
+
+function token_user(array $db): ?array {
+    $auth = auth_header();
+    if (!str_starts_with($auth, 'Bearer ')) return null;
+    $payload = json_decode(base64_decode(substr($auth, 7)) ?: '', true);
+    if (!is_array($payload) || empty($payload['sid'])) return null;
+    foreach ($db['sessions'] as $session) {
+        if (($session['id'] ?? '') !== $payload['sid']) continue;
+        if (!empty($session['expiresAt']) && strtotime((string)$session['expiresAt']) < time()) return null;
+        return ['id' => $session['userId'] ?? '', 'role' => $session['role'] ?? 'employee', 'accountType' => $session['accountType'] ?? 'employee'];
+    }
+    return null;
+}
+
+function has_role(?array $user, array $roles): bool {
+    return $user && in_array($user['role'] ?? '', $roles, true);
+}
+
+function is_hr(?array $user): bool {
+    return has_role($user, ['hr_admin', 'hr_staff']);
+}
+
+function can_manual_pit(?array $user): bool {
+    return has_role($user, ['hr_admin', 'payroll_admin']);
+}
+
+function cron_token_valid(array $config): bool {
+    $expected = trim((string)($config['contract_cron_token'] ?? ''));
+    if ($expected === '') $expected = trim((string)(getenv('CONTRACT_CRON_TOKEN') ?: ''));
+    if ($expected === '') return false;
+    $provided = trim((string)($_SERVER['HTTP_X_CRON_TOKEN'] ?? $_SERVER['HTTP_X_CONTRACT_CRON_TOKEN'] ?? ''));
+    if ($provided === '') {
+        $auth = auth_header();
+        if (preg_match('/^Bearer\s+(.+)$/i', $auth, $matches)) $provided = trim($matches[1]);
+    }
+    return $provided !== '' && hash_equals($expected, $provided);
+}
+
+function app_today(): string {
+    return date('Y-m-d');
+}
+
+function can_see_compensation(?array $user, array $employee): bool {
+    return has_role($user, ['hr_admin', 'payroll_admin', 'system_admin']) || (($user['id'] ?? '') !== '' && ($user['id'] ?? '') === ($employee['id'] ?? ''));
+}
+
+function sanitize_employee_for_user(array $employee, ?array $user): array {
+    if (can_see_compensation($user, $employee)) return $employee;
+    foreach (['salaryGross','baseSalary','salaryType','overtimeRate','lateDeductPerMin','absentDeduct','allowanceMeal','allowancePhone','allowanceResponsibility','allowanceOther','allowanceNote','insuranceSalary','socialInsurancePercent','healthInsurancePercent','unemploymentInsurancePercent','numberOfDependents','pitCommitmentAvailable'] as $field) {
+        unset($employee[$field]);
+    }
+    return $employee;
+}
+
+function client_ip(array $config = []): string {
+    $keys = ($config['trust_proxy'] ?? false)
+        ? ['HTTP_CF_CONNECTING_IP', 'HTTP_X_REAL_IP', 'HTTP_X_FORWARDED_FOR', 'REMOTE_ADDR']
+        : ['REMOTE_ADDR'];
+    foreach ($keys as $key) {
+        $value = $_SERVER[$key] ?? '';
+        if (!$value) continue;
+        $first = trim(explode(',', (string)$value)[0]);
+        if ($first !== '') return $first;
+    }
+    return '';
+}
+
+function is_local_ip(string $ip): bool {
+    return in_array($ip, ['127.0.0.1', '::1'], true) || str_starts_with($ip, '192.168.') || str_starts_with($ip, '10.');
+}
+
+function request_is_mobile(): bool {
+    $ua = strtolower((string)($_SERVER['HTTP_USER_AGENT'] ?? ''));
+    return str_contains($ua, 'mobile') || str_contains($ua, 'android') || str_contains($ua, 'iphone') || str_contains($ua, 'ipad');
+}
+
+function office_ip_allowed(array $config, string $ip): bool {
+    $officeIps = $config['office_ips'] ?? [];
+    if (is_string($officeIps)) $officeIps = array_filter(array_map('trim', explode(',', $officeIps)));
+    if (($config['allow_local_ips'] ?? false) && is_local_ip($ip)) return true;
+    foreach ($officeIps as $rule) {
+        if (ip_rule_matches((string)$rule, $ip)) return true;
+    }
+    return false;
+}
+
+function ip_to_long_safe(string $ip): ?int {
+    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) return null;
+    $value = ip2long($ip);
+    return $value === false ? null : (int)sprintf('%u', $value);
+}
+
+function ip_rule_matches(string $rule, string $ip): bool {
+    $rule = trim($rule);
+    if ($rule === '' || $ip === '') return false;
+    if ($rule === $ip) return true;
+    $target = ip_to_long_safe($ip);
+    if ($target === null) return false;
+    if (str_contains($rule, '/')) {
+        [$base, $bits] = explode('/', $rule, 2);
+        $baseLong = ip_to_long_safe($base);
+        $bits = (int)$bits;
+        if ($baseLong === null || $bits < 0 || $bits > 32) return false;
+        $mask = $bits === 0 ? 0 : ((0xffffffff << (32 - $bits)) & 0xffffffff);
+        return (($target & $mask) === ($baseLong & $mask));
+    }
+    if (str_contains($rule, '-')) {
+        [$from, $to] = array_map('trim', explode('-', $rule, 2));
+        $fromLong = ip_to_long_safe($from);
+        $toLong = ip_to_long_safe($to);
+        return $fromLong !== null && $toLong !== null && $target >= min($fromLong, $toLong) && $target <= max($fromLong, $toLong);
+    }
+    return false;
+}
+
+function employee_by_id(array $db, string $id): ?array {
+    foreach ($db['employees'] as $employee) if (($employee['id'] ?? '') === $id) return $employee;
+    return null;
+}
+
+function find_index(array $rows, string $id): int {
+    foreach ($rows as $i => $row) if (($row['id'] ?? '') === $id) return $i;
+    return -1;
+}
+
+function actor(array $db, ?array $user): ?array {
+    if (!$user || ($user['accountType'] ?? '') === 'admin') return null;
+    return employee_by_id($db, $user['id'] ?? '');
+}
+
+function department_by_id(array $db): array {
+    $out = [];
+    foreach ($db['departments'] as $d) $out[$d['id']] = $d;
+    return $out;
+}
+
+function employee_map(array $db): array {
+    $out = [];
+    foreach ($db['employees'] as $e) $out[$e['id']] = $e;
+    return $out;
+}
+
+function can_access_employee(array $db, ?array $user, string $employeeId): bool {
+    if (has_role($user, ['hr_admin','hr_staff','director'])) return true;
+    $actor = actor($db, $user);
+    $employee = employee_by_id($db, $employeeId);
+    if (!$actor || !$employee) return false;
+    if (($actor['id'] ?? '') === $employeeId) return true;
+    return ($user['role'] ?? '') === 'manager' && ($actor['departmentId'] ?? '') !== '' && ($actor['departmentId'] ?? '') === ($employee['departmentId'] ?? '');
+}
+
+function can_submit_overtime_for_employee(array $db, ?array $user, string $employeeId): bool {
+    $actor = actor($db, $user);
+    $employee = employee_by_id($db, $employeeId);
+    if (!$actor || !$employee) return false;
+    if (($actor['id'] ?? '') === $employeeId) return true;
+    return ($user['role'] ?? '') === 'manager' && ($actor['departmentId'] ?? '') !== '' && ($actor['departmentId'] ?? '') === ($employee['departmentId'] ?? '');
+}
+
+function manager_same_department(array $db, ?array $user, string $employeeId): bool {
+    if (($user['role'] ?? '') !== 'manager') return false;
+    $manager = actor($db, $user);
+    $employee = employee_by_id($db, $employeeId);
+    return $manager && $employee && ($manager['id'] ?? '') !== $employeeId && ($manager['departmentId'] ?? '') !== '' && ($manager['departmentId'] ?? '') === ($employee['departmentId'] ?? '');
+}
+
+function scoped_employee_ids(array $db, ?array $user): array {
+    if (has_role($user, ['hr_admin','hr_staff','director'])) return array_values(array_map(fn($e) => $e['id'], $db['employees']));
+    $actor = actor($db, $user);
+    if (!$actor) return [];
+    if (($user['role'] ?? '') === 'manager') {
+        return array_values(array_map(fn($e) => $e['id'], array_filter($db['employees'], fn($e) => ($e['id'] ?? '') === ($actor['id'] ?? '') || (($e['departmentId'] ?? '') === ($actor['departmentId'] ?? '')))));
+    }
+    return [$actor['id']];
+}
+
+function business_days(string $start, string $end, bool $halfStart = false, bool $halfEnd = false): float {
+    if (!$start || !$end) return 0;
+    $from = new DateTimeImmutable($start);
+    $to = new DateTimeImmutable($end);
+    if ($to < $from) return 0;
+    $days = 0.0;
+    for ($d = $from; $d <= $to; $d = $d->modify('+1 day')) {
+        if ((int)$d->format('N') <= 6) $days += 1;
+    }
+    if ($days > 0 && $halfStart) $days -= 0.5;
+    if ($days > 0 && $halfEnd) $days -= 0.5;
+    return max(0, $days);
+}
+
+function month_of(?string $date): string {
+    return $date ? substr($date, 0, 7) : date('Y-m');
+}
+
+function minutes_from_time(?string $value): ?int {
+    if (!$value || !preg_match('/^(\d{1,2}):(\d{2})/', $value, $m)) return null;
+    return ((int)$m[1] * 60) + (int)$m[2];
+}
+
+function hours_between(?string $start, ?string $end): float {
+    $startMin = minutes_from_time($start);
+    $endMin = minutes_from_time($end);
+    if ($startMin === null || $endMin === null) return 0.0;
+    if ($endMin < $startMin) $endMin += 1440;
+    return round(($endMin - $startMin) / 60, 2);
+}
+
+function attendance_dates_in_month(array $db, string $employeeId, string $month): array {
+    $days = [];
+    foreach ($db['attendanceLogs'] ?? [] as $log) {
+        if (($log['employeeId'] ?? '') !== $employeeId) continue;
+        $date = (string)($log['date'] ?? '');
+        if ($date === '' || !str_starts_with($date, $month)) continue;
+        if (empty($log['checkIn']) && empty($log['checkOut'])) continue;
+        $days[$date] = true;
+    }
+    $dates = array_keys($days);
+    sort($dates);
+    return $dates;
+}
+
+function attendance_days_in_month(array $db, string $employeeId, string $month): int {
+    return count(attendance_dates_in_month($db, $employeeId, $month));
+}
+
+function employee_standard_work_days(array $employee): float {
+    foreach (['standardWorkDays', 'payrollWorkDays', 'monthlyWorkDays'] as $key) {
+        if (isset($employee[$key]) && is_numeric($employee[$key]) && (float)$employee[$key] > 0) {
+            return (float)$employee[$key];
+        }
+    }
+    return 26.0;
+}
+
+function business_days_for_employee(string $start, string $end, array $employee, bool $halfStart = false, bool $halfEnd = false): float {
+    if (!$start || !$end) return 0;
+    $from = new DateTimeImmutable($start);
+    $to = new DateTimeImmutable($end);
+    if ($to < $from) return 0;
+    $workDays = employee_work_days_array($employee);
+    $days = 0.0;
+    for ($d = $from; $d <= $to; $d = $d->modify('+1 day')) {
+        if (in_array((int)$d->format('w'), $workDays, true)) $days += 1;
+    }
+    if ($days > 0 && $halfStart) $days -= 0.5;
+    if ($days > 0 && $halfEnd) $days -= 0.5;
+    return max(0, $days);
+}
+
+function employee_work_days_array(array $employee): array {
+    $raw = $employee['workDays'] ?? [1,2,3,4,5];
+    if (is_array($raw)) return array_map('intval', $raw);
+    return array_values(array_filter(array_map('intval', explode(',', (string)$raw)), fn($day) => $day >= 0 && $day <= 6));
+}
+
+function leave_type_by_id(array $db): array {
+    $out = [];
+    foreach ($db['leaveTypes'] ?? [] as $type) $out[$type['id'] ?? ''] = $type;
+    return $out;
+}
+
+function approved_leave_summary_in_month(array $db, array $employee, string $month): array {
+    $employeeId = (string)($employee['id'] ?? '');
+    if ($employeeId === '') return ['days' => 0.0, 'paidDays' => 0.0, 'unpaidDays' => 0.0, 'bhxhSickLeaveDays' => 0.0, 'bhxhSickLeaveBenefit' => 0.0];
+    $monthParts = array_map('intval', explode('-', $month));
+    $year = $monthParts[0] ?? (int)date('Y');
+    $mon = $monthParts[1] ?? (int)date('n');
+    $workDays = employee_work_days_array($employee);
+    $types = leave_type_by_id($db);
+    $days = 0.0;
+    $paidDays = 0.0;
+    $unpaidDays = 0.0;
+    $bhxhSickLeaveDays = 0.0;
+    foreach ($db['leaveRequests'] ?? [] as $request) {
+        if (($request['employeeId'] ?? '') !== $employeeId || ($request['status'] ?? '') !== 'APPROVED') continue;
+        $type = $types[$request['leaveTypeId'] ?? ''] ?? [];
+        $from = new DateTime((string)($request['startDate'] ?? ''));
+        $to = new DateTime((string)($request['endDate'] ?? ''));
+        for ($date = clone $from; $date <= $to; $date->modify('+1 day')) {
+            if ((int)$date->format('Y') !== $year || (int)$date->format('n') !== $mon) continue;
+            if (!in_array((int)$date->format('w'), $workDays, true)) continue;
+            $days += 1;
+            $isBhxhSick = (($type['salarySource'] ?? '') === 'social_insurance') || (($type['code'] ?? '') === 'SICK_LEAVE_BHXH') || (($request['leaveTypeId'] ?? '') === 'SICK_LEAVE_BHXH');
+            if ($isBhxhSick) {
+                $bhxhSickLeaveDays += 1;
+                $unpaidDays += 1;
+            } elseif (($type['paid'] ?? false) === true && ($type['countAsWorkingDay'] ?? true) !== false) {
+                $paidDays += ((float)($type['paidRate'] ?? 100)) / 100;
+            } else {
+                $unpaidDays += 1;
+            }
+        }
+    }
+    $insuranceSalary = money_value($employee, 'insuranceSalary', money_value($employee, 'baseSalary', money_value($employee, 'salaryGross')));
+    return [
+        'days' => $days,
+        'paidDays' => $paidDays,
+        'unpaidDays' => $unpaidDays,
+        'bhxhSickLeaveDays' => $bhxhSickLeaveDays,
+        'bhxhSickLeaveBenefit' => $insuranceSalary / 24 * 0.75 * $bhxhSickLeaveDays,
+    ];
+}
+
+function money_value(array $source, string $key, float $default = 0): float {
+    return isset($source[$key]) && is_numeric($source[$key]) ? (float)$source[$key] : $default;
+}
+
+function employee_allowance_total(array $employee): float {
+    $keys = ['allowanceTransport', 'allowanceMeal', 'allowancePhone', 'allowanceUniform', 'allowanceHazard', 'allowanceResponsibility', 'allowanceOther'];
+    $total = 0.0;
+    foreach ($keys as $key) $total += money_value($employee, $key);
+    return $total;
+}
+
+function payroll_allowance_parts(array $employee, array $record = []): array {
+    $itemized = employee_allowance_total($employee);
+    $recordAllowance = money_value($record, 'allowance');
+    $taxableInput = array_key_exists('allowanceTaxable', $record) ? money_value($record, 'allowanceTaxable') : money_value($employee, 'allowanceTaxable');
+    $nonTaxableInput = array_key_exists('allowanceNonTaxable', $record) ? money_value($record, 'allowanceNonTaxable') : money_value($employee, 'allowanceNonTaxable');
+    $classified = $taxableInput > 0 || $nonTaxableInput > 0;
+    $taxable = $classified ? $taxableInput : ($recordAllowance > 0 ? $recordAllowance : $itemized);
+    $nonTaxable = $classified ? $nonTaxableInput : 0;
+    return ['taxable' => $taxable, 'nonTaxable' => $nonTaxable, 'total' => $taxable + $nonTaxable, 'unclassified' => $itemized > 0 && !$classified];
+}
+
+function normalized_contract_type(array $employee): string {
+    $type = $employee['contractType'] ?? $employee['contract_type'] ?? '';
+    if (in_array($type, ['probation', 'probation_contract'], true)) return 'probation_contract';
+    if (in_array($type, ['labor_contract', '12m', '24m', 'indefinite'], true)) return 'labor_contract';
+    return $type ?: 'labor_contract';
+}
+
+function is_probation_contract(array $employee): bool {
+    return normalized_contract_type($employee) === 'probation_contract';
+}
+
+function policy_for_month(array $policies, string $month): array {
+    $month = $month !== '' ? $month : date('Y-m');
+    $eligible = array_values(array_filter($policies, fn($p) => empty($p['effectiveFrom']) || strcmp((string)$p['effectiveFrom'], $month) <= 0));
+    usort($eligible, fn($a, $b) => strcmp((string)($b['effectiveFrom'] ?? ''), (string)($a['effectiveFrom'] ?? '')));
+    return $eligible[0] ?? ($policies[0] ?? []);
+}
+
+function tax_policies(): array {
+    return [[
+        'code' => 'PIT_2026',
+        'effectiveFrom' => '2026-01',
+        'personalDeduction' => 15500000,
+        'dependentDeduction' => 6200000,
+        'progressiveBrackets' => [
+            ['from' => 0, 'to' => 10000000, 'rate' => 0.05],
+            ['from' => 10000000, 'to' => 30000000, 'rate' => 0.10],
+            ['from' => 30000000, 'to' => 60000000, 'rate' => 0.20],
+            ['from' => 60000000, 'to' => 100000000, 'rate' => 0.30],
+            ['from' => 100000000, 'to' => null, 'rate' => 0.35],
+        ],
+    ]];
+}
+
+function default_insurance_policies(): array {
+    return [[
+        'code' => 'BH_2026',
+        'effectiveFrom' => '2026-01',
+        'employeeRates' => ['bhxh' => 0.08, 'bhyt' => 0.015, 'bhtn' => 0.01],
+        'employerRates' => ['bhxh' => 0.175, 'bhyt' => 0.03, 'bhtn' => 0.01],
+        'needMinMaxBaseByRegion' => true,
+    ]];
+}
+
+function insurance_policies(array $db = []): array {
+    $policies = $db['insurancePolicies'] ?? [];
+    return (is_array($policies) && count($policies)) ? $policies : default_insurance_policies();
+}
+
+function payroll_insurance(array $employee, array $record = [], array $insurancePolicies = []): array {
+    $insuranceApplicable = $employee['insuranceApplicable'] ?? true;
+    if ($insuranceApplicable === false || $insuranceApplicable === 'false' || is_probation_contract($employee)) {
+        return ['employeeInsurance' => 0.0, 'employerInsurance' => 0.0, 'employeeRate' => 0.0, 'employerRate' => 0.0, 'warnings' => []];
+    }
+    $policy = policy_for_month($insurancePolicies ?: default_insurance_policies(), (string)($record['month'] ?? ''));
+    $base = money_value($record, 'insuranceSalary', money_value($employee, 'insuranceSalary', money_value($employee, 'baseSalary')));
+    $employeeRate = money_value($record, 'socialInsurancePercent', money_value($employee, 'socialInsurancePercent', ($policy['employeeRates']['bhxh'] ?? 0) * 100))
+        + money_value($record, 'healthInsurancePercent', money_value($employee, 'healthInsurancePercent', ($policy['employeeRates']['bhyt'] ?? 0) * 100))
+        + money_value($record, 'unemploymentInsurancePercent', money_value($employee, 'unemploymentInsurancePercent', ($policy['employeeRates']['bhtn'] ?? 0) * 100));
+    $employerRate = money_value($record, 'employerSocialInsurancePercent', money_value($employee, 'employerSocialInsurancePercent', ($policy['employerRates']['bhxh'] ?? 0) * 100))
+        + money_value($record, 'employerHealthInsurancePercent', money_value($employee, 'employerHealthInsurancePercent', ($policy['employerRates']['bhyt'] ?? 0) * 100))
+        + money_value($record, 'employerUnemploymentInsurancePercent', money_value($employee, 'employerUnemploymentInsurancePercent', ($policy['employerRates']['bhtn'] ?? 0) * 100));
+    $warnings = !empty($policy['needMinMaxBaseByRegion']) ? ['BHXH đang dùng mức lương đóng BH đã nhập; cần cấu hình trần/sàn theo vùng trước khi chốt lương thật.'] : [];
+    return [
+        'employeeInsurance' => $base * $employeeRate / 100,
+        'employerInsurance' => $base * $employerRate / 100,
+        'employeeRate' => $employeeRate,
+        'employerRate' => $employerRate,
+        'policyCode' => $policy['code'] ?? '',
+        'warnings' => $warnings,
+    ];
+}
+
+function personal_income_tax_official(float $taxableAfterDeduction, array $policy): float {
+    $remaining = max(0, $taxableAfterDeduction);
+    $tax = 0.0;
+    foreach (($policy['progressiveBrackets'] ?? []) as $bracket) {
+        if ($remaining <= 0) break;
+        $from = (float)($bracket['from'] ?? 0);
+        $to = $bracket['to'] === null ? INF : (float)$bracket['to'];
+        $size = max(0, $to - $from);
+        $rate = (float)($bracket['rate'] ?? 0);
+        $amount = min($remaining, $size);
+        $tax += $amount * $rate;
+        $remaining -= $amount;
+    }
+    return $tax;
+}
+
+function calculate_payroll_tax(array $employee, float $gross, float $nonTaxableAllowance, float $employeeInsurance, array $record = []): float {
+    if (($record['pitCalculationMode'] ?? 'auto') === 'manual') return max(0.0, money_value($record, 'manualPitAmount'));
+    $policy = policy_for_month(tax_policies(), (string)($record['month'] ?? ''));
+    $taxableIncome = max(0, $gross - $nonTaxableAllowance);
+    $commitment = ($employee['pitCommitmentAvailable'] ?? false) === true || ($employee['pitCommitmentAvailable'] ?? '') === 'true' || ($employee['pit_commitment_available'] ?? '') === 'yes';
+    if (is_probation_contract($employee)) {
+        return ($taxableIncome >= 2000000 && !$commitment) ? $taxableIncome * 0.1 : 0;
+    }
+    $dependentDeduction = money_value($employee, 'numberOfDependents') * (float)($policy['dependentDeduction'] ?? 0);
+    return personal_income_tax_official($taxableIncome - $employeeInsurance - (float)($policy['personalDeduction'] ?? 0) - $dependentDeduction, $policy);
+}
+
+function minimum_wage_for_region(string $region): float {
+    return ['I' => 5310000, 'II' => 4730000, 'III' => 4140000, 'IV' => 3700000][$region] ?? 5310000;
+}
+
+function payroll_warnings(array $employee, array $record, array $allowanceParts): array {
+    $warnings = [];
+    if (probation_percent($employee) < 85) $warnings[] = 'LÆ°Æ¡ng thá»­ viá»‡c tháº¥p hÆ¡n 85% lÆ°Æ¡ng chÃ­nh thá»©c.';
+    $base = money_value($employee, 'baseSalary');
+    if ($base > 0 && $base < minimum_wage_for_region((string)($employee['minimumWageRegion'] ?? 'I'))) $warnings[] = 'LÆ°Æ¡ng chÃ­nh thá»©c tháº¥p hÆ¡n lÆ°Æ¡ng tá»‘i thiá»ƒu vÃ¹ng.';
+    if (money_value($record, 'workDays') <= 0 || money_value($record, 'payrollPaidDays', money_value($record, 'actualDays')) <= 0) $warnings[] = 'Thiáº¿u hoáº·c chÆ°a cÃ³ ngÃ y cÃ´ng Ä‘á»ƒ tÃ­nh lÆ°Æ¡ng chÃ­nh xÃ¡c.';
+    $insuranceApplicable = $employee['insuranceApplicable'] ?? true;
+    if ($insuranceApplicable !== false && $insuranceApplicable !== 'false' && !is_probation_contract($employee) && money_value($employee, 'insuranceSalary') <= 0) $warnings[] = 'CÃ³ Ä‘Ã³ng báº£o hiá»ƒm nhÆ°ng chÆ°a cáº¥u hÃ¬nh má»©c lÆ°Æ¡ng Ä‘Ã³ng BHXH.';
+    if (($allowanceParts['unclassified'] ?? false) === true) $warnings[] = 'Phá»¥ cáº¥p chÆ°a phÃ¢n loáº¡i chá»‹u thuáº¿/khÃ´ng chá»‹u thuáº¿, há»‡ thá»‘ng táº¡m tÃ­nh lÃ  chá»‹u thuáº¿.';
+    if (isset($record['insuranceParts']['warnings']) && is_array($record['insuranceParts']['warnings'])) $warnings = array_merge($warnings, $record['insuranceParts']['warnings']);
+    return $warnings;
+}
+
+function probation_percent(array $employee): float {
+    $percent = money_value($employee, 'probationSalaryPercent', 85);
+    if ($percent <= 0) return 85.0;
+    return min($percent, 100.0);
+}
+
+function valid_date_value(?string $value): ?DateTimeImmutable {
+    if (!$value) return null;
+    $date = DateTimeImmutable::createFromFormat('Y-m-d', substr($value, 0, 10));
+    return $date ?: null;
+}
+
+function is_probation_date(string $dateValue, array $employee): bool {
+    $date = valid_date_value($dateValue);
+    $start = valid_date_value($employee['probationStartDate'] ?? $employee['probation_start_date'] ?? '');
+    $end = valid_date_value($employee['probationEndDate'] ?? $employee['probation_end_date'] ?? '');
+    if (!$date) return false;
+    if ($start && $end) return $date >= $start && $date <= $end;
+    $status = strtolower((string)($employee['employmentStatus'] ?? $employee['employment_status'] ?? $employee['status'] ?? ''));
+    return in_array($status, ['probation', 'thu viec', 'thá»­ viá»‡c'], true);
+}
+
+function month_probation_ratio(string $month, array $employee): float {
+    $parts = explode('-', $month);
+    if (count($parts) !== 2) return 0.0;
+    $year = (int)$parts[0];
+    $mon = (int)$parts[1];
+    if ($year <= 0 || $mon <= 0) return 0.0;
+    $start = valid_date_value($employee['probationStartDate'] ?? $employee['probation_start_date'] ?? '');
+    $end = valid_date_value($employee['probationEndDate'] ?? $employee['probation_end_date'] ?? '');
+    if (!$start || !$end) return 0.0;
+    $monthStart = new DateTimeImmutable(sprintf('%04d-%02d-01', $year, $mon));
+    $monthEnd = $monthStart->modify('last day of this month');
+    $overlapStart = $start > $monthStart ? $start : $monthStart;
+    $overlapEnd = $end < $monthEnd ? $end : $monthEnd;
+    if ($overlapStart > $overlapEnd) return 0.0;
+    $overlapDays = (int)$overlapEnd->diff($overlapStart)->format('%a') + 1;
+    return $overlapDays / (float)$monthEnd->format('j');
+}
+
+function probation_base_breakdown(array $employee, float $baseSalary, float $workDays, float $paidDays, array $attendanceDates = [], string $month = ''): array {
+    $cappedDays = min(max($paidDays, 0), max($workDays, 1));
+    $uniqueDates = array_values(array_unique(array_filter(array_map(fn($date) => substr((string)$date, 0, 10), $attendanceDates))));
+    $probationDays = 0.0;
+    foreach ($uniqueDates as $date) {
+        if (is_probation_date($date, $employee)) $probationDays += 1.0;
+    }
+    $officialDays = max(0.0, count($uniqueDates) - $probationDays);
+    $unknownDays = max(0.0, $cappedDays - count($uniqueDates));
+    if ($unknownDays > 0) {
+        $probationDays += min($unknownDays, round($unknownDays * month_probation_ratio($month, $employee)));
+        $officialDays = max(0.0, $cappedDays - $probationDays);
+    }
+    if (!count($uniqueDates) && $unknownDays == 0) $officialDays = $cappedDays;
+    $dayRate = $baseSalary / max($workDays, 1);
+    $rate = probation_percent($employee) / 100;
+    return [
+        'baseEarned' => $dayRate * ($officialDays + $probationDays * $rate),
+        'probationDays' => $probationDays,
+        'officialDays' => $officialDays,
+        'probationSalaryPercent' => probation_percent($employee),
+    ];
+}
+
+function salary_base_for_date(array $employee, string $dateValue): float {
+    $baseSalary = money_value($employee, 'baseSalary', money_value($employee, 'salaryGross'));
+    return is_probation_date($dateValue, $employee) ? $baseSalary * probation_percent($employee) / 100 : $baseSalary;
+}
+
+function overtime_day_rate(array $row): float {
+    $rates = ['weekday' => 1.5, 'weekly_day_off' => 2.0, 'public_holiday' => 3.0, 'paid_leave_day' => 3.0];
+    $dayType = $row['dayType'] ?? ($row['day_type'] ?? 'weekday');
+    return $rates[$dayType] ?? 1.5;
+}
+
+function minutes_from_time_value(string $value): int {
+    $parts = array_map('intval', explode(':', $value ?: '00:00'));
+    return ($parts[0] ?? 0) * 60 + ($parts[1] ?? 0);
+}
+
+function night_overlap_hours_php(string $startValue, string $endValue): float {
+    $start = minutes_from_time_value($startValue);
+    $end = minutes_from_time_value($endValue);
+    if ($end <= $start) $end += 1440;
+    $windows = [[0, 360], [1320, 1800]];
+    $minutes = 0;
+    foreach ($windows as $window) {
+        $minutes += max(0, min($end, $window[1]) - max($start, $window[0]));
+    }
+    return $minutes / 60;
+}
+
+function overtime_payable_hours(array $row): float {
+    return (float)($row['payableOvertimeHours'] ?? ($row['hrConfirmedHours'] ?? ($row['actualOvertimeHours'] ?? ($row['hours'] ?? 0))));
+}
+
+function is_payroll_ready_overtime(array $row): bool {
+    $statuses = ['HR_CONFIRMED', 'PAYROLL_READY', 'PAYROLL_LOCKED'];
+    $managerApproved = (($row['managerApprovalStatus'] ?? '') === 'approved') || !empty($row['managerApprovedAt']);
+    $directorApproved = (($row['directorApprovalStatus'] ?? '') === 'approved') || !empty($row['directorApprovedAt']);
+    $hrConfirmed = (($row['hrConfirmationStatus'] ?? '') === 'confirmed') || !empty($row['hrConfirmedAt']);
+    return in_array((string)($row['status'] ?? ''), $statuses, true)
+        && (($row['employeeConsent'] ?? false) === true)
+        && $managerApproved
+        && $directorApproved
+        && $hrConfirmed
+        && overtime_payable_hours($row) > 0;
+}
+
+function approved_overtime_breakdown_in_month(array $db, array $employee, string $month, float $workDays, float $normalHoursPerDay = 8): array {
+    $out = ['overtimeHours' => 0.0, 'probationOvertimeHours' => 0.0, 'officialOvertimeHours' => 0.0, 'overtimePay' => 0.0];
+    $employeeId = (string)($employee['id'] ?? '');
+    foreach ($db['overtimeRequests'] as $row) {
+        $date = (string)($row['date'] ?? '');
+        if (($row['employeeId'] ?? '') !== $employeeId || !is_payroll_ready_overtime($row) || !str_starts_with($date, $month)) continue;
+        $hours = overtime_payable_hours($row);
+        $base = salary_base_for_date($employee, $date);
+        $salaryType = $employee['salaryType'] ?? $employee['salary_type'] ?? 'monthly';
+        if ($salaryType === 'hourly') {
+            $hourly = $base;
+        } elseif ($salaryType === 'shift') {
+            $hourly = $base / max($normalHoursPerDay, 1);
+        } else {
+            $hourly = $base / max($workDays, 1) / max($normalHoursPerDay, 1);
+        }
+        $rate = overtime_day_rate($row);
+        $nightHours = !empty($row['isNightOvertime']) ? min($hours, night_overlap_hours_php((string)($row['startTime'] ?? ''), (string)($row['endTime'] ?? ''))) : 0;
+        $out['overtimeHours'] += $hours;
+        if (is_probation_date($date, $employee)) $out['probationOvertimeHours'] += $hours;
+        else $out['officialOvertimeHours'] += $hours;
+        $out['overtimePay'] += ($hours * $hourly * $rate) + ($nightHours * $hourly * 0.3) + ($nightHours * $hourly * 0.2);
+    }
+    return $out;
+}
+
+function enrich_payroll_record(array $record, array $employee = [], array $insurancePolicies = []): array {
+    $baseSalary = (float)($employee['baseSalary'] ?? $employee['salaryGross'] ?? 0);
+    $overtimeHours = (float)($record['overtimeHours'] ?? 0);
+    $overtimeRate = (float)($employee['overtimeRate'] ?? 1.5);
+    $configuredWorkDays = employee_standard_work_days($employee);
+    $hourlyRate = $baseSalary > 0 ? $baseSalary / max($configuredWorkDays, 1) / 8 : 0;
+    $kpi = money_value($record, 'kpiAmount', money_value($employee, 'kpiAmount'));
+    $allowanceParts = payroll_allowance_parts($employee, $record);
+    $allowance = money_value($record, 'allowance', $allowanceParts['total']);
+    $bonus = money_value($record, 'bonus', money_value($employee, 'bonusAmount'));
+    $commission = money_value($record, 'commission', money_value($employee, 'commissionAmount'));
+    $manualDeduction = money_value($record, 'deduction');
+    $insuranceSalary = money_value($record, 'insuranceSalary', money_value($employee, 'insuranceSalary', $baseSalary));
+    $socialInsurancePercent = money_value($record, 'socialInsurancePercent', money_value($employee, 'socialInsurancePercent', 8));
+    $healthInsurancePercent = money_value($record, 'healthInsurancePercent', money_value($employee, 'healthInsurancePercent', 1.5));
+    $unemploymentInsurancePercent = money_value($record, 'unemploymentInsurancePercent', money_value($employee, 'unemploymentInsurancePercent', 1));
+    $otherDeduction = money_value($record, 'otherDeduction', money_value($employee, 'otherDeduction'));
+    $overtimePay = array_key_exists('overtimePay', $record) ? (float)$record['overtimePay'] : round($overtimeHours * $hourlyRate * $overtimeRate);
+    $workDays = max(1, (float)($record['workDays'] ?? $configuredWorkDays));
+    $attendanceDays = max(0, (float)($record['attendanceDays'] ?? (isset($record['attendanceDates']) && is_array($record['attendanceDates']) ? count(array_unique($record['attendanceDates'])) : ($record['actualDays'] ?? 0))));
+    $paidLeaveDays = max(0, (float)($record['paidLeaveDays'] ?? 0));
+    $paidHolidayDays = max(0, (float)($record['paidHolidayDays'] ?? 0));
+    $payrollPaidDays = max(0, (float)($record['payrollPaidDays'] ?? ($attendanceDays + $paidLeaveDays + $paidHolidayDays)));
+    $actualDays = $payrollPaidDays;
+    $attendanceDates = (isset($record['attendanceDates']) && is_array($record['attendanceDates'])) ? $record['attendanceDates'] : [];
+    $baseBreakdown = probation_base_breakdown($employee, $baseSalary, $workDays, $actualDays, $attendanceDates, (string)($record['month'] ?? ''));
+    $baseEarned = round($baseBreakdown['baseEarned']);
+    $gross = array_key_exists('gross', $record) ? (float)$record['gross'] : round($baseEarned + $kpi + $allowance + $bonus + $commission + $overtimePay);
+    $insuranceParts = payroll_insurance($employee, $record, $insurancePolicies);
+    $insurance = array_key_exists('insurance', $record) ? (float)$record['insurance'] : round($insuranceParts['employeeInsurance']);
+    $employerInsurance = array_key_exists('employerInsurance', $record) ? (float)$record['employerInsurance'] : round($insuranceParts['employerInsurance']);
+    $tax = array_key_exists('tax', $record) ? (float)$record['tax'] : round(calculate_payroll_tax($employee, $gross, $allowanceParts['nonTaxable'], $insurance, $record));
+    $advancePayment = money_value($record, 'advancePayment', money_value($employee, 'advancePayment'));
+    $hasComputedDeduction = array_key_exists('deduction', $record) && (array_key_exists('baseEarned', $record) || array_key_exists('gross', $record) || array_key_exists('net', $record));
+    $deduction = $hasComputedDeduction ? money_value($record, 'deduction') : ($manualDeduction + $otherDeduction + $advancePayment);
+    $net = array_key_exists('net', $record) ? (float)$record['net'] : round($gross - $deduction - $insurance - $tax);
+    $warnings = $record['warnings'] ?? payroll_warnings($employee, ['workDays' => $workDays, 'actualDays' => $actualDays, 'payrollPaidDays' => $payrollPaidDays, 'insuranceParts' => $insuranceParts], $allowanceParts);
+    return array_merge($record, [
+        'attendanceDays' => $attendanceDays,
+        'paidLeaveDays' => $paidLeaveDays,
+        'paidHolidayDays' => $paidHolidayDays,
+        'payrollPaidDays' => $payrollPaidDays,
+        'actualDays' => $actualDays,
+        'baseSalary' => $baseSalary,
+        'baseEarned' => $baseEarned,
+        'probationDays' => $record['probationDays'] ?? $baseBreakdown['probationDays'],
+        'officialDays' => $record['officialDays'] ?? $baseBreakdown['officialDays'],
+        'probationSalaryPercent' => $record['probationSalaryPercent'] ?? $baseBreakdown['probationSalaryPercent'],
+        'kpiAmount' => $kpi,
+        'allowanceTaxable' => $record['allowanceTaxable'] ?? $allowanceParts['taxable'],
+        'allowanceNonTaxable' => $record['allowanceNonTaxable'] ?? $allowanceParts['nonTaxable'],
+        'allowance' => $allowance,
+        'bonus' => $bonus,
+        'commission' => $commission,
+        'overtimePay' => $overtimePay,
+        'gross' => $gross,
+        'disableInsuranceCheckbox' => is_probation_contract($employee),
+        'insuranceSalary' => $insuranceSalary,
+        'socialInsurancePercent' => $socialInsurancePercent,
+        'healthInsurancePercent' => $healthInsurancePercent,
+        'unemploymentInsurancePercent' => $unemploymentInsurancePercent,
+        'insurance' => $insurance,
+        'employerInsurance' => $employerInsurance,
+        'tax' => $tax,
+        'pitCalculationMode' => $record['pitCalculationMode'] ?? 'auto',
+        'numberOfDependents' => $employee['numberOfDependents'] ?? 0,
+        'pitCommitmentAvailable' => $employee['pitCommitmentAvailable'] ?? false,
+        'minimumWageRegion' => $employee['minimumWageRegion'] ?? 'I',
+        'advancePayment' => $advancePayment,
+        'otherDeduction' => $otherDeduction,
+        'deduction' => $deduction,
+        'net' => $net,
+        'companyTotalCost' => round($gross + $employerInsurance),
+        'warnings' => $warnings,
+    ]);
+}
+
+function days_until(?string $dateValue): ?int {
+    if (!$dateValue) return null;
+    $start = new DateTimeImmutable(app_today());
+    $end = DateTimeImmutable::createFromFormat('Y-m-d', $dateValue);
+    if (!$end) return null;
+    return (int)ceil(($end->getTimestamp() - $start->getTimestamp()) / 86400);
+}
+
+function contract_label(?string $type): string {
+    return [
+        'probation' => 'Thá»­ viá»‡c',
+        'probation_contract' => 'Há»£p Ä‘á»“ng thá»­ viá»‡c',
+        'fixed_term_labor_contract' => 'HÄLÄ xÃ¡c Ä‘á»‹nh thá»i háº¡n',
+        'labor_contract' => 'HÄLÄ',
+        '12m' => 'HÄ 12 thÃ¡ng',
+        '24m' => 'HÄ 24 thÃ¡ng',
+        'indefinite' => 'KhÃ´ng xÃ¡c Ä‘á»‹nh háº¡n',
+        'indefinite_labor_contract' => 'HÄLÄ khÃ´ng xÃ¡c Ä‘á»‹nh thá»i háº¡n',
+        'seasonal' => 'Thá»i vá»¥',
+        'seasonal_or_specific_contract' => 'Há»£p Ä‘á»“ng thá»i vá»¥/theo cÃ´ng viá»‡c',
+    ][$type ?? ''] ?? ($type ?: 'ChÆ°a phÃ¢n loáº¡i');
+}
+
+function normalize_contract_type_value(string $type): string {
+    if (in_array($type, ['probation', 'probation_contract'], true)) return 'probation_contract';
+    if (in_array($type, ['12m', '24m', 'labor_contract', 'fixed_term', 'fixed_term_labor_contract'], true)) return 'fixed_term_labor_contract';
+    if (in_array($type, ['indefinite', 'indefinite_labor_contract'], true)) return 'indefinite_labor_contract';
+    if (in_array($type, ['seasonal', 'seasonal_or_specific_contract'], true)) return 'seasonal_or_specific_contract';
+    return $type !== '' ? $type : 'fixed_term_labor_contract';
+}
+
+function contract_alert_severity(int $daysUntilExpiry, int $daysAfterExpiry): string {
+    if ($daysAfterExpiry > 0) return 'CRITICAL';
+    if ($daysUntilExpiry <= 7) return 'HIGH';
+    if ($daysUntilExpiry <= 30) return 'MEDIUM';
+    return 'LOW';
+}
+
+function contract_warnings(array $db): array {
+    $out = [];
+    foreach ($db['employees'] as $employee) {
+        if (($employee['status'] ?? '') === 'ÄÃ£ nghá»‰ viá»‡c') continue;
+        $contracts = array_values(array_filter($db['employeeContracts'] ?? [], fn($c) => ($c['employeeId'] ?? '') === ($employee['id'] ?? '') && !in_array($c['status'] ?? '', ['ended','cancelled','renewed','SUPERSEDED'], true)));
+        usort($contracts, fn($a, $b) => strcmp((string)($b['startDate'] ?? $b['createdAt'] ?? ''), (string)($a['startDate'] ?? $a['createdAt'] ?? '')));
+        $contract = null;
+        foreach ($contracts as $candidate) {
+            if (($candidate['isLatest'] ?? false) === true) { $contract = $candidate; break; }
+        }
+        $contract = $contract ?? ($contracts[0] ?? []);
+        $contractType = normalize_contract_type_value((string)($contract['contractType'] ?? ($employee['contractType'] ?? '')));
+        if ($contractType === 'indefinite_labor_contract') continue;
+        $endDate = (string)($contract['endDate'] ?? ($employee['contractEndDate'] ?? ''));
+        $daysLeft = days_until($endDate);
+        if ($daysLeft === null) {
+            $out[] = [
+                'id' => 'CONTRACT_MISSING_END_' . ($contract['id'] ?? ($employee['id'] ?? '')),
+                'type' => 'CONTRACT_MISSING_END_DATE',
+                'severity' => 'CRITICAL',
+                'employeeId' => $employee['id'] ?? '',
+                'contractId' => $contract['id'] ?? '',
+                'title' => 'Há»£p Ä‘á»“ng cá»§a ' . ($employee['fullName'] ?? '') . ' thiáº¿u ngÃ y káº¿t thÃºc',
+                'detail' => 'Há»£p Ä‘á»“ng cÃ³ thá»i háº¡n nhÆ°ng chÆ°a cÃ³ ngÃ y káº¿t thÃºc.',
+                'status' => 'OPEN',
+                'createdAt' => date(DATE_ATOM),
+                'daysLeft' => null,
+                'recommendedAction' => 'update_contract_end_date',
+            ];
+            continue;
+        }
+        $daysAfterExpiry = $daysLeft < 0 ? abs($daysLeft) : 0;
+        if ($daysLeft > 60 && $daysAfterExpiry === 0) continue;
+        $conversionRequired = $daysAfterExpiry >= 30;
+        $out[] = [
+            'id' => ($daysAfterExpiry > 0 ? 'CONTRACT_EXPIRED_' : 'CONTRACT_EXPIRING_') . ($contract['id'] ?? ($employee['id'] ?? '')),
+            'type' => $conversionRequired ? 'CONTRACT_CONVERSION_REQUIRED' : ($daysAfterExpiry > 0 ? 'CONTRACT_EXPIRED' : 'CONTRACT_EXPIRING'),
+            'severity' => contract_alert_severity($daysLeft, $daysAfterExpiry),
+            'employeeId' => $employee['id'] ?? '',
+            'contractId' => $contract['id'] ?? '',
+            'contractNo' => $contract['contractNo'] ?? '',
+            'contractType' => $contractType,
+            'contractTypeLabel' => contract_label($contractType),
+            'startDate' => $contract['startDate'] ?? ($employee['startDate'] ?? ''),
+            'endDate' => $endDate,
+            'title' => $daysAfterExpiry > 0 ? (($employee['fullName'] ?? '') . " Ä‘Ã£ háº¿t háº¡n há»£p Ä‘á»“ng $daysAfterExpiry ngÃ y") : (($employee['fullName'] ?? '') . ' sáº¯p háº¿t háº¡n há»£p Ä‘á»“ng'),
+            'detail' => $daysAfterExpiry > 0 ? (contract_label($contractType) . " Ä‘Ã£ háº¿t háº¡n ngÃ y $endDate ($daysAfterExpiry ngÃ y).") : (contract_label($contractType) . " háº¿t háº¡n ngÃ y $endDate ($daysLeft ngÃ y ná»¯a)."),
+            'status' => 'OPEN',
+            'createdAt' => date(DATE_ATOM),
+            'daysLeft' => $daysLeft,
+            'daysUntilExpiry' => $daysLeft,
+            'daysAfterExpiry' => $daysAfterExpiry,
+            'actionRequired' => $conversionRequired ? 'convert_to_indefinite_or_create_legal_review' : '',
+            'recommendedAction' => $conversionRequired ? 'convert_to_indefinite' : 'review_for_renewal',
+        ];
+    }
+    usort($out, fn($a, $b) => ($a['daysLeft'] ?? 999) <=> ($b['daysLeft'] ?? 999));
+    return $out;
+}
+
+function contract_notification_type(array $alert): string {
+    if (($alert['type'] ?? '') === 'CONTRACT_MISSING_END_DATE') return 'CONTRACT_MISSING_END_DATE';
+    if (($alert['type'] ?? '') === 'CONTRACT_CONVERSION_REQUIRED') return 'CONTRACT_CONVERSION_REQUIRED';
+    if (($alert['daysAfterExpiry'] ?? 0) > 0) return 'CONTRACT_EXPIRED';
+    if (($alert['daysUntilExpiry'] ?? 0) === 0) return 'CONTRACT_EXPIRES_TODAY';
+    return 'CONTRACT_EXPIRING';
+}
+
+function notification_exists_today(array $db, string $dedupeKey, ?string $today = null): bool {
+    $today = $today ?: app_today();
+    foreach ($db['notifications'] ?? [] as $item) {
+        if (($item['dedupeKey'] ?? '') === $dedupeKey && substr((string)($item['createdAt'] ?? ''), 0, 10) === $today) return true;
+    }
+    return false;
+}
+
+function create_contract_expiry_notifications(array &$db, ?array $user): array {
+    if (!isset($db['systemJobs']) || !is_array($db['systemJobs'])) $db['systemJobs'] = [];
+    if (!isset($db['systemJobs']['contractExpiryCheck']) || !is_array($db['systemJobs']['contractExpiryCheck'])) $db['systemJobs']['contractExpiryCheck'] = [];
+    $today = app_today();
+    $alerts = contract_warnings($db);
+    if (($db['systemJobs']['contractExpiryCheck']['lastRunDate'] ?? '') === $today) {
+        return [
+            'alerts' => $alerts,
+            'created' => [],
+            'skipped' => true,
+            'runDate' => $today,
+            'timezone' => date_default_timezone_get(),
+        ];
+    }
+    $created = [];
+    $empById = employee_map($db);
+    $deptById = department_by_id($db);
+    foreach ($alerts as $alert) {
+        $daysUntil = (int)($alert['daysUntilExpiry'] ?? 9999);
+        $daysAfter = (int)($alert['daysAfterExpiry'] ?? 0);
+        $allowed = $daysAfter > 0 ? (in_array($daysAfter, [1,7,15,30], true) || $daysAfter >= 30) : (in_array($daysUntil, [60,30,15,7,3,1], true) || $daysUntil === 0 || ($alert['type'] ?? '') === 'CONTRACT_MISSING_END_DATE');
+        if (!$allowed) continue;
+        $type = contract_notification_type($alert);
+        $dedupeKey = ($alert['employeeId'] ?? '') . '|' . ($alert['contractId'] ?? '') . '|' . $type . '|' . $today;
+        if (notification_exists_today($db, $dedupeKey, $today)) continue;
+        $employee = $empById[$alert['employeeId'] ?? ''] ?? [];
+        $department = $deptById[$employee['departmentId'] ?? ''] ?? [];
+        $content = implode("\n", [
+            'NhÃ¢n viÃªn: ' . ($employee['fullName'] ?? '') . ' - ' . ($employee['code'] ?? ''),
+            'PhÃ²ng ban: ' . ($department['name'] ?? ''),
+            'Chá»©c danh: ' . ($employee['position'] ?? ''),
+            'Loáº¡i há»£p Ä‘á»“ng: ' . ($alert['contractTypeLabel'] ?? ''),
+            'Sá»‘ há»£p Ä‘á»“ng: ' . ($alert['contractNo'] ?? ''),
+            'NgÃ y báº¯t Ä‘áº§u: ' . ($alert['startDate'] ?? ''),
+            'NgÃ y háº¿t háº¡n: ' . ($alert['endDate'] ?? ''),
+            $daysAfter > 0 ? ('ÄÃ£ quÃ¡ háº¡n: ' . $daysAfter . ' ngÃ y') : ('Sá»‘ ngÃ y cÃ²n láº¡i: ' . $daysUntil),
+            'HÃ nh Ä‘á»™ng Ä‘á» xuáº¥t: ' . ($alert['recommendedAction'] ?? 'review_for_renewal'),
+        ]);
+        $notification = [
+            'id' => id_for('N'),
+            'audience' => 'HR',
+            'title' => $alert['title'] ?? '',
+            'channel' => 'In-app',
+            'content' => $content,
+            'employeeId' => $alert['employeeId'] ?? '',
+            'departmentId' => $employee['departmentId'] ?? '',
+            'notificationType' => $type,
+            'severity' => $alert['severity'] ?? '',
+            'dedupeKey' => $dedupeKey,
+            'createdAt' => date(DATE_ATOM),
+        ];
+        array_unshift($db['notifications'], $notification);
+        array_unshift($db['auditLogs'], [
+            'id' => id_for('LOG'),
+            'action' => $type === 'CONTRACT_CONVERSION_REQUIRED' ? 'CONTRACT_CONVERSION_REQUIRED_ALERT' : $type . '_NOTIFICATION_CREATED',
+            'entity' => 'employeeContracts',
+            'entityId' => $alert['contractId'] ?? '',
+            'actorId' => $user['id'] ?? 'SYSTEM',
+            'actorRole' => $user['role'] ?? 'SYSTEM',
+            'beforeValue' => null,
+            'afterValue' => ['notificationType' => $type, 'daysUntilExpiry' => $alert['daysUntilExpiry'] ?? null, 'daysAfterExpiry' => $alert['daysAfterExpiry'] ?? null],
+            'reason' => 'Daily contract expiry job',
+            'createdAt' => date(DATE_ATOM),
+        ]);
+        $created[] = $notification;
+    }
+    $db['systemJobs']['contractExpiryCheck'] = [
+        'lastRunDate' => $today,
+        'lastRunAt' => date(DATE_ATOM),
+        'lastCreated' => count($created),
+        'lastActorId' => $user['id'] ?? 'SYSTEM_CRON',
+        'lastActorRole' => $user['role'] ?? 'SYSTEM',
+    ];
+    return [
+        'alerts' => $alerts,
+        'created' => $created,
+        'skipped' => false,
+        'runDate' => $today,
+        'timezone' => date_default_timezone_get(),
+    ];
+}
+
+function payroll_contract_warnings(array $db, array $employee): array {
+    if (($employee['id'] ?? '') === '' || ($employee['status'] ?? '') === 'ÄÃ£ nghá»‰ viá»‡c') return [];
+    foreach (contract_warnings($db) as $alert) {
+        if (($alert['employeeId'] ?? '') === ($employee['id'] ?? '') && (int)($alert['daysAfterExpiry'] ?? 0) > 0) {
+            $warnings = ['NhÃ¢n viÃªn Ä‘ang active nhÆ°ng há»£p Ä‘á»“ng Ä‘Ã£ háº¿t háº¡n ' . (int)$alert['daysAfterExpiry'] . ' ngÃ y/chÆ°a gia háº¡n.'];
+            if ((int)$alert['daysAfterExpiry'] >= 30) $warnings[] = 'CRITICAL: Há»£p Ä‘á»“ng quÃ¡ háº¡n tá»« 30 ngÃ y, cáº§n HR review trÆ°á»›c khi chá»‘t lÆ°Æ¡ng.';
+            return $warnings;
+        }
+    }
+    return [];
+}
+
+function decorate(array $db): array {
+    $deptById = department_by_id($db);
+    $empById = employee_map($db);
+    $leaveTypeById = [];
+    foreach ($db['leaveTypes'] as $lt) $leaveTypeById[$lt['id']] = $lt;
+
+    $employees = array_map(function($e) use ($deptById) {
+        $dept = $deptById[$e['departmentId'] ?? ''] ?? [];
+        $e['departmentName'] = $dept['name'] ?? '';
+        $e['deviceRegistered'] = !empty($e['deviceFingerprint']) || !empty($e['deviceRegisteredAt']);
+        $e['shiftLabel'] = ($e['shiftStart'] ?? '08:00') . ' - ' . ($e['shiftEnd'] ?? '17:00');
+        $e['workDaysLabel'] = is_array($e['workDays'] ?? null) ? implode(', ', $e['workDays']) : ($e['workDays'] ?? '');
+        $e['password'] = !empty($e['passwordHash']);
+        return $e;
+    }, $db['employees']);
+    $empById = [];
+    foreach ($employees as $e) $empById[$e['id']] = $e;
+
+    $addEmployee = function($r) use ($empById, $deptById) {
+        $emp = $empById[$r['employeeId'] ?? ''] ?? [];
+        $dept = $deptById[$emp['departmentId'] ?? ''] ?? [];
+        return $r + [
+            'employeeName' => $emp['fullName'] ?? '',
+            'employeeCode' => $emp['code'] ?? '',
+            'employeeEmail' => $emp['email'] ?? '',
+            'departmentName' => $dept['name'] ?? '',
+        ];
+    };
+
+    $leaveRequests = array_map(function($r) use ($addEmployee, $leaveTypeById) {
+        $type = $leaveTypeById[$r['leaveTypeId'] ?? ''] ?? [];
+        return $addEmployee($r) + [
+            'leaveTypeName' => $type['name'] ?? 'Nghá»‰ phÃ©p',
+            'leaveColor' => $type['color'] ?? '#2563eb',
+        ];
+    }, $db['leaveRequests']);
+    $attendanceLogs = array_map($addEmployee, $db['attendanceLogs']);
+    $overtimeRequests = array_map($addEmployee, $db['overtimeRequests']);
+    $payrollRecords = array_map(function($r) use ($addEmployee, $empById, $db) {
+        return enrich_payroll_record($addEmployee($r), $empById[$r['employeeId'] ?? ''] ?? [], insurance_policies($db));
+    }, $db['payrollRecords']);
+    $salaryAdjustments = array_map($addEmployee, $db['salaryAdjustments']);
+    $urgentAlerts = array_map($addEmployee, $db['urgentAlerts']);
+    $deviceRequests = array_map($addEmployee, $db['deviceRequests']);
+    $employeeContracts = array_map(function($c) use ($addEmployee, $empById) {
+        $emp = $empById[$c['employeeId'] ?? ''] ?? [];
+        return $addEmployee($c) + [
+            'position' => $c['position'] ?? ($emp['position'] ?? ''),
+            'contractLabel' => $c['contractLabel'] ?? contract_label($c['contractType'] ?? ($emp['contractType'] ?? '')),
+            'statusLabel' => $c['statusLabel'] ?? 'ÄÃ£ gá»­i nhÃ¢n viÃªn',
+        ];
+    }, $db['employeeContracts']);
+
+    $view = $db;
+    $view['employees'] = $employees;
+    $view['leaveRequests'] = $leaveRequests;
+    $view['attendanceLogs'] = $attendanceLogs;
+    $view['overtimeRequests'] = $overtimeRequests;
+    $view['payrollRecords'] = $payrollRecords;
+    $view['salaryAdjustments'] = $salaryAdjustments;
+    $view['urgentAlerts'] = $urgentAlerts;
+    $view['deviceRequests'] = $deviceRequests;
+    $view['employeeContracts'] = $employeeContracts;
+    $view['employeeById'] = $empById;
+    $view['departmentById'] = $deptById;
+    $view['contractDueAlerts'] = contract_warnings($view);
+    return $view;
+}
+
+function scoped_bootstrap(array $db, ?array $user): array {
+    $view = decorate($db);
+    $actor = actor($db, $user);
+    $ids = array_flip(scoped_employee_ids($db, $user));
+    $byEmployee = fn($rows) => array_values(array_filter($rows, fn($r) => isset($ids[$r['employeeId'] ?? ''])));
+    $view['employees'] = array_values(array_map(fn($e) => sanitize_employee_for_user($e, $user), array_filter($view['employees'], fn($e) => isset($ids[$e['id'] ?? '']))));
+    $view['employeeById'] = [];
+    foreach ($view['employees'] as $employee) $view['employeeById'][$employee['id']] = $employee;
+    $view['leaveRequests'] = $byEmployee($view['leaveRequests']);
+    $view['overtimeRequests'] = $byEmployee($view['overtimeRequests']);
+    $view['employeeContracts'] = $byEmployee($view['employeeContracts']);
+    $view['contractDueAlerts'] = $byEmployee($view['contractDueAlerts']);
+    $view['urgentAlerts'] = has_role($user, ['hr_admin','hr_staff','director']) ? $byEmployee($view['urgentAlerts']) : [];
+    $view['attendanceLogs'] = has_role($user, ['hr_admin','hr_staff','manager','employee']) ? $byEmployee($view['attendanceLogs']) : [];
+    if (is_hr($user)) {
+        $view['payrollRecords'] = $byEmployee($view['payrollRecords']);
+    } elseif (in_array($user['role'] ?? '', ['employee', 'manager'], true) && $actor) {
+        $ownId = $actor['id'] ?? '';
+        $view['payrollRecords'] = array_values(array_filter($view['payrollRecords'], fn($r) => ($r['employeeId'] ?? '') === $ownId));
+    } else {
+        $view['payrollRecords'] = [];
+    }
+    $view['salaryAdjustments'] = is_hr($user) ? $byEmployee($view['salaryAdjustments']) : [];
+    $view['deviceRequests'] = is_hr($user) ? $byEmployee($view['deviceRequests']) : [];
+
+    $view['notifications'] = array_values(array_filter($view['notifications'], function($n) use ($user, $actor) {
+        if (is_hr($user)) return true;
+        if (!$actor) return false;
+        $audience = $n['audience'] ?? '';
+        $employeeIds = $n['employeeIds'] ?? [];
+        $departmentIds = $n['departmentIds'] ?? [];
+        return ($n['senderId'] ?? '') === ($actor['id'] ?? '')
+            || ($n['employeeId'] ?? '') === ($actor['id'] ?? '')
+            || $audience === 'company'
+            || $audience === 'ToÃ n cÃ´ng ty'
+            || (is_array($employeeIds) && in_array($actor['id'] ?? '', $employeeIds, true))
+            || (is_array($departmentIds) && in_array($actor['departmentId'] ?? '', $departmentIds, true))
+            || (!empty($n['departmentId']) && ($n['departmentId'] ?? '') === ($actor['departmentId'] ?? ''));
+    }));
+
+    $view['dashboard'] = [
+        'employees' => count($view['employees']),
+        'pendingLeaves' => count(array_filter($view['leaveRequests'], fn($r) => str_starts_with((string)($r['status'] ?? ''), 'PENDING'))),
+        'pendingOvertime' => count(array_filter($view['overtimeRequests'], fn($r) => in_array($r['status'] ?? '', ['PENDING','PENDING_MANAGER','PENDING_DIRECTOR'], true))),
+    ];
+    return $view;
+}
+
+function add_audit_log(array &$db, string $action, string $entity, string $entityId, ?array $user, string $reason, array $meta = [], ?string $dedupeKey = null): void {
+    if (!isset($db['auditLogs']) || !is_array($db['auditLogs'])) $db['auditLogs'] = [];
+    if ($dedupeKey) {
+        foreach ($db['auditLogs'] as $item) {
+            if (($item['dedupeKey'] ?? '') === $dedupeKey) return;
+        }
+    }
+    array_unshift($db['auditLogs'], [
+        'id' => id_for('LOG'),
+        'action' => $action,
+        'entity' => $entity,
+        'entityId' => $entityId,
+        'actorId' => $user['id'] ?? 'SYSTEM',
+        'actorRole' => $user['role'] ?? 'SYSTEM',
+        'beforeValue' => null,
+        'afterValue' => $meta,
+        'reason' => $reason,
+        'dedupeKey' => $dedupeKey,
+        'createdAt' => date(DATE_ATOM),
+    ]);
+}
+
+function log_sensitive_access(array &$db, ?array $user, string $entity, string $entityId, string $reason, array $meta = []): void {
+    $hourBucket = date('Y-m-d-H');
+    $dedupeKey = 'SENSITIVE|' . ($user['id'] ?? 'SYSTEM') . '|' . $entity . '|' . $entityId . '|' . $hourBucket;
+    add_audit_log($db, 'SENSITIVE_DATA_ACCESSED', $entity, $entityId, $user, $reason, $meta + ['clientIp' => client_ip([])], $dedupeKey);
+}
+
+function safety_risk(string $severity, string $code, string $title, string $impact, string $fix, array $meta = []): array {
+    return [
+        'severity' => $severity,
+        'code' => $code,
+        'title' => $title,
+        'impact' => $impact,
+        'fix' => $fix,
+        'meta' => $meta,
+    ];
+}
+
+function days_since(?string $dateValue): ?int {
+    if (!$dateValue) return null;
+    $date = DateTimeImmutable::createFromFormat('Y-m-d', substr($dateValue, 0, 10));
+    if (!$date) return null;
+    $today = new DateTimeImmutable(app_today());
+    return (int)$date->diff($today)->format('%r%a');
+}
+
+function safety_checklist(array $db, array $config): array {
+    $risks = [];
+    $token = trim((string)($config['contract_cron_token'] ?? ''));
+    if ($token === '') {
+        $risks[] = safety_risk('CRITICAL', 'CRON_TOKEN_EMPTY', 'Cron hợp đồng chưa có token', 'Ai có endpoint cũng không chạy được cron hợp lệ, hoặc HR phải chạy tay nên dễ bỏ sót hợp đồng hết hạn.', 'Điền contract_cron_token trong public/api/config.php và dùng header X-Cron-Token trong cPanel Cron.');
+    } elseif (strlen($token) < 32) {
+        $risks[] = safety_risk('HIGH', 'CRON_TOKEN_WEAK', 'Cron token quá ngắn', 'Token yếu dễ bị đoán/bruteforce nếu URL bị lộ.', 'Dùng token ngẫu nhiên ít nhất 32 ký tự, ưu tiên 64 ký tự hex.');
+    }
+    if (empty($config['office_ips']) || !is_array($config['office_ips'])) {
+        $risks[] = safety_risk('CRITICAL', 'OFFICE_IP_EMPTY', 'Chưa cấu hình IP văn phòng', 'Nhân viên có thể không chấm công được hoặc quy trình xác thực IP không có ý nghĩa.', 'Cấu hình office_ips bằng IP tĩnh hoặc CIDR hợp lệ của từng cơ sở.');
+    }
+    if (($config['allow_local_ips'] ?? false) === true) {
+        $risks[] = safety_risk('HIGH', 'LOCAL_IP_ALLOWED', 'Đang cho phép IP local', 'Chế độ test có thể làm sai kiểm soát chấm công khi đưa lên thật.', 'Tắt allow_local_ips trên hosting production.');
+    }
+    if (($config['auto_register_devices'] ?? false) === true) {
+        $risks[] = safety_risk('HIGH', 'AUTO_DEVICE_REGISTER', 'Thiết bị đang tự đăng ký', 'Nhân viên có thể đổi thiết bị mà HR chưa duyệt.', 'Đặt auto_register_devices=false và duyệt thiết bị qua log thiết bị.');
+    }
+    $cronJob = $db['systemJobs']['contractExpiryCheck'] ?? [];
+    if (empty($cronJob['lastRunDate'])) {
+        $risks[] = safety_risk('HIGH', 'CONTRACT_CRON_NEVER_RUN', 'Cron hợp đồng chưa có dấu vết chạy', 'Cảnh báo hợp đồng sắp hết hạn có thể không tự sinh.', 'Tạo cPanel Cron gọi POST /api/contracts/check-expiry mỗi ngày và kiểm tra response skipped/created.');
+    } else {
+        $days = days_since((string)$cronJob['lastRunDate']);
+        if ($days !== null && $days > 1) {
+            $risks[] = safety_risk('HIGH', 'CONTRACT_CRON_STALE', 'Cron hợp đồng đã quá 1 ngày chưa chạy', 'Hợp đồng hết hạn có thể không được cảnh báo đúng ngày.', 'Kiểm tra cPanel Cron Jobs, token và log HTTP của endpoint.', ['lastRunDate' => $cronJob['lastRunDate'], 'daysSince' => $days]);
+        }
+    }
+    if (!count(insurance_policies($db))) {
+        $risks[] = safety_risk('CRITICAL', 'INSURANCE_POLICY_MISSING', 'Thiếu policy BHXH theo hiệu lực', 'Tính BHXH có thể sai toàn bộ kỳ lương.', 'Cấu hình insurancePolicies với effectiveFrom, employeeRates và employerRates.');
+    }
+    foreach (insurance_policies($db) as $policy) {
+        if (empty($policy['effectiveFrom'])) {
+            $risks[] = safety_risk('HIGH', 'INSURANCE_EFFECTIVE_MISSING', 'Policy BHXH thiếu tháng hiệu lực', 'Khi đổi chính sách theo tháng, hệ thống có thể chọn sai tỷ lệ.', 'Bổ sung effectiveFrom dạng YYYY-MM cho mọi policy BH.', ['policyCode' => $policy['code'] ?? '']);
+        }
+        if (!empty($policy['needMinMaxBaseByRegion'])) {
+            $risks[] = safety_risk('MEDIUM', 'INSURANCE_MIN_MAX_PENDING', 'Chưa cấu hình trần/sàn BHXH theo vùng', 'Khi chốt lương thật, mức đóng BH có thể cần kiểm tra thủ công.', 'Bổ sung policy trần/sàn lương đóng BH theo vùng hoặc xác nhận dùng mức nhập tay.');
+        }
+    }
+    $decorated = decorate($db);
+    $finalizedWithWarnings = array_values(array_filter($decorated['payrollRecords'] ?? [], fn($r) => ($r['status'] ?? '') === 'FINALIZED' && !empty($r['warnings'])));
+    if (count($finalizedWithWarnings)) {
+        $risks[] = safety_risk('CRITICAL', 'FINALIZED_PAYROLL_WITH_WARNINGS', 'Có bảng lương đã chốt nhưng còn cảnh báo', 'Có nguy cơ chi lương sai hoặc thiếu căn cứ duyệt.', 'Mở từng phiếu lương, xử lý warning rồi mới xuất bảng tổng hợp.', ['count' => count($finalizedWithWarnings)]);
+    }
+    $pendingPayrollWarnings = array_values(array_filter($decorated['payrollRecords'] ?? [], fn($r) => !empty($r['warnings']) && ($r['status'] ?? '') !== 'FINALIZED'));
+    if (count($pendingPayrollWarnings)) {
+        $risks[] = safety_risk('HIGH', 'PAYROLL_WARNINGS_OPEN', 'Có phiếu lương còn cảnh báo', 'HR cần xử lý trước khi gửi nhân viên kiểm tra/chốt lương.', 'Rà bảng lương: ngày công, BHXH, phụ cấp, hợp đồng, thuế TNCN.', ['count' => count($pendingPayrollWarnings)]);
+    }
+    $manualPitNoAudit = array_values(array_filter($db['payrollRecords'] ?? [], fn($r) => (($r['pitCalculationMode'] ?? 'auto') === 'manual') && (empty($r['manualPitReason']) || empty($r['manualPitUpdatedBy']) || empty($r['manualPitUpdatedAt']))));
+    if (count($manualPitNoAudit)) {
+        $risks[] = safety_risk('HIGH', 'MANUAL_PIT_MISSING_AUDIT', 'Thuế TNCN nhập tay thiếu audit', 'Không truy vết được lý do điều chỉnh thuế.', 'Bắt buộc có manualPitReason, manualPitUpdatedBy, manualPitUpdatedAt cho từng kỳ lương.', ['count' => count($manualPitNoAudit)]);
+    }
+    $badSickLeave = array_values(array_filter($db['leaveTypes'] ?? [], fn($lt) => stripos((string)($lt['code'] ?? $lt['name'] ?? ''), 'SICK') !== false && (($lt['code'] ?? '') !== 'SICK_LEAVE_COMPANY_PAID') && (float)($lt['paidRate'] ?? 0) >= 100));
+    if (count($badSickLeave)) {
+        $risks[] = safety_risk('HIGH', 'SICK_LEAVE_PAID_AMBIGUOUS', 'Phép bệnh có thể đang mặc định hưởng 100%', 'Payroll có thể cộng lương công ty cho nghỉ bệnh BHXH.', 'Tách SICK_LEAVE_BHXH paidRate=0 và SICK_LEAVE_COMPANY_PAID paidRate=100 nếu có chính sách riêng.', ['count' => count($badSickLeave)]);
+    }
+    $badOvertime = array_values(array_filter($db['overtimeRequests'] ?? [], fn($r) => in_array((string)($r['status'] ?? ''), ['PAYROLL_READY','PAYROLL_LOCKED'], true) && (empty($r['employeeConsent']) || (($r['managerApprovalStatus'] ?? '') !== 'approved' && empty($r['managerApprovedAt'])) || (($r['directorApprovalStatus'] ?? '') !== 'approved' && empty($r['directorApprovedAt'])) || (($r['hrConfirmationStatus'] ?? '') !== 'confirmed' && empty($r['hrConfirmedAt'])))));
+    if (count($badOvertime)) {
+        $risks[] = safety_risk('CRITICAL', 'OVERTIME_PAYROLL_READY_MISSING_APPROVAL', 'Tăng ca vào lương nhưng thiếu đủ bước duyệt', 'Tiền tăng ca có thể được trả khi chưa đủ xác nhận.', 'Đưa các đơn này ra khỏi payroll hoặc bổ sung đủ manager/director/HR/employee confirmation.', ['count' => count($badOvertime)]);
+    }
+    $contractAlerts = contract_warnings($decorated);
+    $criticalContracts = array_values(array_filter($contractAlerts, fn($a) => ($a['severity'] ?? '') === 'CRITICAL'));
+    if (count($criticalContracts)) {
+        $risks[] = safety_risk('HIGH', 'CONTRACT_CRITICAL_ALERTS', 'Có hợp đồng hết hạn/thiếu ngày kết thúc', 'Payroll và pháp lý lao động có thể bị sai trạng thái.', 'Cập nhật hợp đồng trước khi chốt lương thật.', ['count' => count($criticalContracts)]);
+    }
+    $activeNoContract = array_values(array_filter($db['employees'] ?? [], function($e) use ($db) {
+        if (($e['status'] ?? '') === 'Đã nghỉ việc') return false;
+        foreach ($db['employeeContracts'] ?? [] as $c) if (($c['employeeId'] ?? '') === ($e['id'] ?? '') && !in_array($c['status'] ?? '', ['ended','cancelled','renewed','SUPERSEDED'], true)) return false;
+        return true;
+    }));
+    if (count($activeNoContract)) {
+        $risks[] = safety_risk('HIGH', 'ACTIVE_EMPLOYEE_NO_CONTRACT', 'Nhân viên đang làm nhưng chưa có hợp đồng active', 'Cảnh báo hợp đồng/payroll không đủ căn cứ.', 'Tạo hoặc import hợp đồng cho nhân viên active.', ['count' => count($activeNoContract)]);
+    }
+    $recentSensitiveLogs = array_values(array_filter($db['auditLogs'] ?? [], fn($l) => ($l['action'] ?? '') === 'SENSITIVE_DATA_ACCESSED' && strtotime((string)($l['createdAt'] ?? '')) >= strtotime('-30 days')));
+    if (!count($recentSensitiveLogs)) {
+        $risks[] = safety_risk('MEDIUM', 'SENSITIVE_ACCESS_LOG_EMPTY', 'Chưa có log truy cập dữ liệu nhạy cảm gần đây', 'Khó truy vết ai đã xem/xuất dữ liệu lương/hồ sơ nhạy cảm.', 'Đã bổ sung logging; sau khi upload, kiểm tra auditLogs khi HR mở dashboard hoặc xuất lương.');
+    }
+    if (empty($config['backup_policy_confirmed'])) {
+        $risks[] = safety_risk('HIGH', 'BACKUP_POLICY_NOT_CONFIRMED', 'Chưa xác nhận chính sách backup production', 'Nếu MySQL/hosting lỗi, dữ liệu lương và chấm công có thể mất.', 'Thiết lập backup MySQL tự động hằng ngày và tải bản backup định kỳ ra ngoài hosting; thêm backup_policy_confirmed=true khi đã xong.');
+    }
+    $rank = ['CRITICAL' => 4, 'HIGH' => 3, 'MEDIUM' => 2, 'LOW' => 1];
+    usort($risks, fn($a, $b) => ($rank[$b['severity']] ?? 0) <=> ($rank[$a['severity']] ?? 0));
+    $summary = ['critical' => 0, 'high' => 0, 'medium' => 0, 'low' => 0];
+    foreach ($risks as $risk) $summary[strtolower($risk['severity'])] = ($summary[strtolower($risk['severity'])] ?? 0) + 1;
+    return [
+        'ok' => $summary['critical'] === 0 && $summary['high'] === 0,
+        'generatedAt' => date(DATE_ATOM),
+        'timezone' => date_default_timezone_get(),
+        'summary' => $summary,
+        'risks' => $risks,
+        'checks' => [
+            'payroll',
+            'insurance_policy_by_effective_month',
+            'pit_manual_audit',
+            'leave_sick_policy',
+            'overtime_approval_integrity',
+            'contract_expiry_cron',
+            'api_permissions',
+            'sensitive_access_log',
+            'backup_policy',
+        ],
+    ];
+}
+
+function add_item(array &$db, string $name, string $prefix, array $body): array {
+    $item = ['id' => id_for($prefix), 'createdAt' => date(DATE_ATOM)] + $body;
+    array_unshift($db[$name], $item);
+    $db['auditLogs'][] = ['id' => id_for('LOG'), 'action' => 'CREATE_' . $name, 'targetId' => $item['id'], 'createdAt' => date(DATE_ATOM)];
+    return $item;
+}
+
+function csv_download(string $filename, array $rows): never {
+    header_remove('Content-Type');
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="' . $filename . '"');
+    echo "\xEF\xBB\xBF";
+    $out = fopen('php://output', 'w');
+    foreach ($rows as $row) fputcsv($out, $row);
+    fclose($out);
+    exit;
+}
+
+function excel_download(string $filename, array $headers, array $rows, string $title): never {
+    header('Content-Type: application/vnd.ms-excel; charset=utf-8');
+    header('Content-Disposition: attachment; filename="' . $filename . '"');
+    header('Cache-Control: no-store');
+    echo "\xEF\xBB\xBF";
+    echo '<html><head><meta charset="UTF-8"><style>';
+    echo 'table{border-collapse:collapse;font-family:Arial,sans-serif;font-size:11pt}';
+    echo 'th{background:#12395a;color:#fff;font-weight:bold;text-align:center}';
+    echo 'td,th{border:1px solid #8aa0b8;padding:7px;vertical-align:middle}';
+    echo '.num{text-align:right}.center{text-align:center}.title{font-size:16pt;font-weight:bold;color:#12395a}';
+    echo '.sign td{height:82px;text-align:center;font-weight:bold}';
+    echo '</style></head><body>';
+    echo '<div class="title">' . htmlspecialchars($title, ENT_QUOTES, 'UTF-8') . '</div><br>';
+    echo '<table><thead><tr>';
+    foreach ($headers as $h) echo '<th>' . htmlspecialchars((string)$h, ENT_QUOTES, 'UTF-8') . '</th>';
+    echo '</tr></thead><tbody>';
+    foreach ($rows as $row) {
+        echo '<tr>';
+        foreach ($row as $cell) {
+            $class = is_numeric($cell) ? ' class="num"' : '';
+            echo '<td' . $class . '>' . htmlspecialchars((string)$cell, ENT_QUOTES, 'UTF-8') . '</td>';
+        }
+        echo '</tr>';
+    }
+    echo '</tbody></table><br><table class="sign"><tr><td>NgÆ°á»i láº­p báº£ng</td><td>Káº¿ toÃ¡n</td><td>GiÃ¡m Ä‘á»‘c duyá»‡t</td></tr><tr><td></td><td></td><td></td></tr></table>';
+    echo '</body></html>';
+    exit;
+}
+
+function safe_file_part(string $value): string {
+    $value = preg_replace('/[^A-Za-z0-9_-]+/', '-', $value);
+    return trim((string)$value, '-') ?: 'item';
+}
+
+function save_attendance_selfie(array $body, array $employee, string $action): ?string {
+    $dataUrl = (string)($body['selfieDataUrl'] ?? '');
+    if ($dataUrl === '') return null;
+    if (!preg_match('#^data:image/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$#', $dataUrl, $matches)) {
+        respond(422, ['error' => 'áº¢nh selfie khÃ´ng Ä‘Ãºng Ä‘á»‹nh dáº¡ng.']);
+    }
+    $binary = base64_decode($matches[2], true);
+    if ($binary === false || strlen($binary) < 1024) respond(422, ['error' => 'áº¢nh selfie khÃ´ng há»£p lá»‡.']);
+    if (strlen($binary) > 1600000) respond(413, ['error' => 'áº¢nh selfie quÃ¡ lá»›n. Vui lÃ²ng chá»¥p láº¡i.']);
+    $dir = dirname(__DIR__) . '/uploads/attendance';
+    if (!is_dir($dir) && !mkdir($dir, 0755, true)) respond(500, ['error' => 'KhÃ´ng táº¡o Ä‘Æ°á»£c thÆ° má»¥c lÆ°u áº£nh cháº¥m cÃ´ng.']);
+    $code = safe_file_part((string)($employee['code'] ?? $employee['id'] ?? 'employee'));
+    $filename = $code . '-' . safe_file_part($action) . '-' . date('Ymd-His') . '-' . bin2hex(random_bytes(4)) . '.jpg';
+    $path = $dir . '/' . $filename;
+    if (file_put_contents($path, $binary) === false) respond(500, ['error' => 'KhÃ´ng lÆ°u Ä‘Æ°á»£c áº£nh selfie cháº¥m cÃ´ng.']);
+    return '/uploads/attendance/' . $filename;
+}
+
+try {
+    $pdo = pdo_conn($config);
+    $table = $config['state_table'] ?? 'hrm_state';
+    $db = read_state($pdo, $table);
+    $path = request_path();
+    $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+    $user = token_user($db);
+    $body = body_json();
+    $cronAuthorized = $method === 'POST' && $path === '/api/contracts/check-expiry' && cron_token_valid($config);
+
+    if (($method === 'GET' || $method === 'HEAD') && $path === '/api/health') {
+        respond(200, ['ok' => true, 'service' => 'vitalia-hrm-php', 'database' => 'mysql', 'time' => date(DATE_ATOM)]);
+    }
+
+    if ($method === 'POST' && $path === '/api/login') {
+        foreach ($db['adminAccounts'] as $admin) {
+            if (($admin['username'] ?? '') === ($body['code'] ?? '') && verify_password((string)($body['password'] ?? ''), $admin['passwordHash'] ?? '') && ($admin['status'] ?? '') !== 'DISABLED') {
+                $token = issue_session($db, ['id' => $admin['id'], 'role' => 'hr_admin', 'accountType' => 'admin']);
+                write_state($pdo, $table, $db);
+                respond(200, ['token' => $token, 'user' => ['id' => $admin['id'], 'code' => $admin['username'], 'fullName' => $admin['fullName'], 'systemRole' => 'hr_admin', 'accountType' => 'admin', 'departmentId' => '']]);
+            }
+        }
+        foreach ($db['employees'] as $employee) {
+            if (($employee['code'] ?? '') === ($body['code'] ?? '') && verify_password((string)($body['password'] ?? ''), $employee['passwordHash'] ?? '')) {
+                if (($employee['status'] ?? '') === 'ÄÃ£ nghá»‰ viá»‡c') respond(403, ['error' => 'TÃ i khoáº£n nhÃ¢n viÃªn Ä‘Ã£ nghá»‰ viá»‡c khÃ´ng Ä‘Æ°á»£c Ä‘Äƒng nháº­p.']);
+                $role = $employee['systemRole'] ?? 'employee';
+                $token = issue_session($db, ['id' => $employee['id'], 'role' => $role, 'accountType' => 'employee']);
+                write_state($pdo, $table, $db);
+                respond(200, ['token' => $token, 'user' => ['id' => $employee['id'], 'code' => $employee['code'], 'fullName' => $employee['fullName'], 'systemRole' => $role, 'accountType' => 'employee', 'departmentId' => $employee['departmentId'] ?? '']]);
+            }
+        }
+        respond(401, ['error' => 'MÃ£ nhÃ¢n viÃªn hoáº·c máº­t kháº©u khÃ´ng Ä‘Ãºng.']);
+    }
+
+    if (!$user && !$cronAuthorized) respond(401, ['error' => 'Vui lÃ²ng Ä‘Äƒng nháº­p Ä‘á»ƒ sá»­ dá»¥ng há»‡ thá»‘ng.']);
+
+    if ($method === 'GET' && $path === '/api/client-info') {
+        respond(200, ['clientIp' => client_ip($config), 'serverTime' => date(DATE_ATOM)]);
+    }
+
+    if ($method === 'GET' && $path === '/api/contracts/expiring') {
+        if (!has_role($user, ['hr_admin','hr_staff','director','manager','system_admin'])) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n xem cáº£nh bÃ¡o há»£p Ä‘á»“ng.']);
+        $days = isset($_GET['days']) ? (int)$_GET['days'] : 60;
+        $ids = array_flip(scoped_employee_ids($db, $user));
+        $view = decorate($db);
+        $items = array_values(array_filter(contract_warnings($view), fn($item) => isset($ids[$item['employeeId'] ?? ''])));
+        respond(200, ['items' => $items]);
+    }
+
+    if ($method === 'GET' && $path === '/api/bootstrap') {
+        if (has_role($user, ['hr_admin','hr_staff','payroll_admin','system_admin'])) {
+            log_sensitive_access($db, $user, 'bootstrap', 'scoped_hr_data', 'Loaded scoped HR/payroll data in application bootstrap.');
+            write_state($pdo, $table, $db);
+        }
+        respond(200, scoped_bootstrap($db, $user));
+    }
+
+    if ($method === 'GET' && $path === '/api/safety/checklist') {
+        if (!has_role($user, ['hr_admin','system_admin'])) respond(403, ['error' => 'Chỉ HR Admin hoặc System Admin được xem checklist an toàn vận hành.']);
+        log_sensitive_access($db, $user, 'safety', 'checklist', 'Viewed production safety checklist.');
+        write_state($pdo, $table, $db);
+        respond(200, safety_checklist($db, $config));
+    }
+
+    if ($method === 'POST' && $path === '/api/contracts/check-expiry') {
+        if (!$cronAuthorized && !has_role($user, ['hr_admin','system_admin'])) respond(403, ['error' => 'Chá»‰ HR Admin, System Admin hoáº·c cron token há»£p lá»‡ Ä‘Æ°á»£c cháº¡y kiá»ƒm tra háº¡n há»£p Ä‘á»“ng.']);
+        $actor = $user ?: ['id' => 'SYSTEM_CRON', 'role' => 'SYSTEM'];
+        $result = create_contract_expiry_notifications($db, $actor);
+        write_state($pdo, $table, $db);
+        respond(200, ['alerts' => $result['alerts'], 'created' => count($result['created']), 'skipped' => $result['skipped'] ?? false, 'runDate' => $result['runDate'] ?? app_today(), 'timezone' => $result['timezone'] ?? date_default_timezone_get()]);
+    }
+
+    if ($method === 'POST' && preg_match('#^/api/contracts/([^/]+)/renewal-decision$#', $path, $m)) {
+        $idx = find_index($db['employeeContracts'], $m[1]);
+        if ($idx < 0) respond(404, ['error' => 'KhÃ´ng tÃ¬m tháº¥y há»£p Ä‘á»“ng.']);
+        $contract = $db['employeeContracts'][$idx];
+        if (($user['id'] ?? '') === ($contract['employeeId'] ?? '')) respond(403, ['error' => 'KhÃ´ng Ä‘Æ°á»£c tá»± duyá»‡t/gia háº¡n há»£p Ä‘á»“ng cá»§a chÃ­nh mÃ¬nh.']);
+        if (!has_role($user, ['hr_admin','hr_staff','director','manager'])) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n xá»­ lÃ½ gia háº¡n há»£p Ä‘á»“ng.']);
+        $reason = trim((string)($body['reason'] ?? ''));
+        if ($reason === '') respond(422, ['error' => 'Cáº§n nháº­p lÃ½ do xá»­ lÃ½ há»£p Ä‘á»“ng.']);
+        $decision = trim((string)($body['decision'] ?? ''));
+        if (!in_array($decision, ['renew','convert_to_indefinite','no_renewal','need_more_review'], true)) respond(422, ['error' => 'Quyáº¿t Ä‘á»‹nh gia háº¡n khÃ´ng há»£p lá»‡.']);
+        $nextType = normalize_contract_type_value((string)($body['nextContractType'] ?? ''));
+        if ($decision === 'renew' && $nextType === 'fixed_term_labor_contract' && empty($body['isExceptionMultipleFixedTermAllowed'])) {
+            $fixedCount = count(array_filter($db['employeeContracts'], fn($item) => ($item['employeeId'] ?? '') === ($contract['employeeId'] ?? '') && normalize_contract_type_value((string)($item['contractType'] ?? '')) === 'fixed_term_labor_contract'));
+            if ($fixedCount >= 2) respond(422, ['error' => 'NhÃ¢n viÃªn Ä‘Ã£ cÃ³ Ä‘á»§ sá»‘ láº§n HÄLÄ xÃ¡c Ä‘á»‹nh thá»i háº¡n. Cáº§n chuyá»ƒn sang HÄLÄ khÃ´ng xÃ¡c Ä‘á»‹nh thá»i háº¡n hoáº·c Ä‘Ã¡nh dáº¥u ngoáº¡i lá»‡ há»£p lá»‡.']);
+        }
+        $before = $contract;
+        $db['employeeContracts'][$idx]['renewalDecisionStatus'] = ($user['role'] ?? '') === 'manager' ? 'manager_recommended_renewal' : ($decision === 'convert_to_indefinite' ? 'approved_for_indefinite_contract' : ($decision === 'no_renewal' ? 'approved_for_no_renewal' : 'hr_review_pending'));
+        $db['employeeContracts'][$idx]['renewalDecision'] = $decision;
+        $db['employeeContracts'][$idx]['renewalDecisionReason'] = $reason;
+        $db['employeeContracts'][$idx]['renewalDecisionBy'] = $user['id'] ?? '';
+        $db['employeeContracts'][$idx]['renewalDecisionAt'] = date(DATE_ATOM);
+        $db['employeeContracts'][$idx]['nextContractType'] = $body['nextContractType'] ?? '';
+        $db['employeeContracts'][$idx]['nextStartDate'] = $body['nextStartDate'] ?? '';
+        $db['employeeContracts'][$idx]['nextEndDate'] = $body['nextEndDate'] ?? '';
+        $db['employeeContracts'][$idx]['updatedAt'] = date(DATE_ATOM);
+        array_unshift($db['auditLogs'], ['id' => id_for('LOG'), 'action' => 'CONTRACT_RENEWAL_DECISION_CREATED', 'entity' => 'employeeContracts', 'entityId' => $m[1], 'actorId' => $user['id'] ?? '', 'actorRole' => $user['role'] ?? '', 'beforeValue' => $before, 'afterValue' => $db['employeeContracts'][$idx], 'reason' => $reason, 'createdAt' => date(DATE_ATOM)]);
+        write_state($pdo, $table, $db);
+        respond(200, $db['employeeContracts'][$idx]);
+    }
+
+    if ($method === 'GET' && preg_match('#^/api/leave/balance/([^/]+)$#', $path, $m)) {
+        $employeeId = $m[1];
+        if (!can_access_employee($db, $user, $employeeId)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n xem sá»‘ dÆ° phÃ©p cá»§a nhÃ¢n viÃªn nÃ y.']);
+        $year = (string)($_GET['year'] ?? date('Y'));
+        $emp = employee_by_id($db, $employeeId) ?? [];
+        $entitled = (float)($emp['annualLeave'] ?? 12);
+        $used = 0.0; $pending = 0.0;
+        foreach ($db['leaveRequests'] as $r) {
+            if (($r['employeeId'] ?? '') !== $employeeId || !str_starts_with((string)($r['startDate'] ?? ''), $year)) continue;
+            if (($r['status'] ?? '') === 'APPROVED') $used += (float)($r['days'] ?? 0);
+            if (str_starts_with((string)($r['status'] ?? ''), 'PENDING')) $pending += (float)($r['days'] ?? 0);
+        }
+        respond(200, ['entitled' => $entitled, 'used' => $used, 'pending' => $pending, 'remaining' => max(0, $entitled - $used - $pending)]);
+    }
+
+    if ($method === 'GET' && preg_match('#^/api/payroll/([^/]+)/export$#', $path, $m)) {
+        $record = null;
+        foreach (decorate($db)['payrollRecords'] as $r) if (($r['id'] ?? '') === $m[1]) $record = $r;
+        if (!$record) respond(404, ['error' => 'KhÃ´ng tÃ¬m tháº¥y báº£ng lÆ°Æ¡ng.']);
+        if (!is_hr($user) && (($user['id'] ?? '') !== ($record['employeeId'] ?? ''))) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n xuáº¥t báº£ng lÆ°Æ¡ng nÃ y.']);
+        log_sensitive_access($db, $user, 'payrollRecords', (string)($record['id'] ?? $m[1]), 'Exported employee payroll CSV.', ['employeeId' => $record['employeeId'] ?? '', 'month' => $record['month'] ?? '']);
+        write_state($pdo, $table, $db);
+        csv_download('bang-luong-' . ($record['employeeCode'] ?? 'nv') . '-' . ($record['month'] ?? date('Y-m')) . '.csv', [
+            ['MÃ£ nhÃ¢n viÃªn','Há» tÃªn','Email','PhÃ²ng ban','ThÃ¡ng','CÃ´ng chuáº©n','CÃ´ng thá»±c táº¿','NgÃ y thá»­ viá»‡c','NgÃ y chÃ­nh thá»©c','% lÆ°Æ¡ng thá»­ viá»‡c','LÆ°Æ¡ng cÆ¡ báº£n hÆ°á»Ÿng','KPI','Tiá»n tÄƒng ca','Phá»¥ cáº¥p chá»‹u thuáº¿','Phá»¥ cáº¥p khÃ´ng chá»‹u thuáº¿','Phá»¥ cáº¥p','ThÆ°á»Ÿng','Hoa há»“ng','Gross','BH NLÄ','BH doanh nghiá»‡p','Thuáº¿ TNCN','Táº¡m á»©ng/kháº¥u trá»«','Thá»±c nháº­n','Tá»•ng chi phÃ­ cÃ´ng ty','Tráº¡ng thÃ¡i','Cáº£nh bÃ¡o'],
+            [$record['employeeCode'] ?? '', $record['employeeName'] ?? '', $record['employeeEmail'] ?? '', $record['departmentName'] ?? '', $record['month'] ?? '', $record['workDays'] ?? '', $record['actualDays'] ?? '', $record['probationDays'] ?? 0, $record['officialDays'] ?? 0, $record['probationSalaryPercent'] ?? '', $record['baseEarned'] ?? 0, $record['kpiAmount'] ?? 0, $record['overtimePay'] ?? 0, $record['allowanceTaxable'] ?? 0, $record['allowanceNonTaxable'] ?? 0, $record['allowance'] ?? 0, $record['bonus'] ?? 0, $record['commission'] ?? 0, $record['gross'] ?? 0, $record['insurance'] ?? 0, $record['employerInsurance'] ?? 0, $record['tax'] ?? 0, ($record['deduction'] ?? 0), $record['net'] ?? 0, $record['companyTotalCost'] ?? 0, $record['status'] ?? '', is_array($record['warnings'] ?? null) ? implode('; ', $record['warnings']) : ''],
+        ]);
+    }
+
+    if ($method === 'GET' && $path === '/api/payroll/export-month') {
+        if (!is_hr($user)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n xuáº¥t báº£ng lÆ°Æ¡ng hÃ ng loáº¡t.']);
+        $month = (string)($_GET['month'] ?? date('Y-m'));
+        $records = array_values(array_filter(decorate($db)['payrollRecords'], fn($r) => ($r['month'] ?? '') === $month));
+        log_sensitive_access($db, $user, 'payrollRecords', 'month-' . $month, 'Exported monthly payroll Excel.', ['month' => $month, 'recordCount' => count($records)]);
+        write_state($pdo, $table, $db);
+        $headers = ['STT','MÃ£ NV','Há» tÃªn','Email','PhÃ²ng ban','ThÃ¡ng','CÃ´ng chuáº©n','CÃ´ng thá»±c táº¿','NgÃ y thá»­ viá»‡c','NgÃ y chÃ­nh thá»©c','% lÆ°Æ¡ng thá»­ viá»‡c','LÆ°Æ¡ng cÆ¡ báº£n hÆ°á»Ÿng','KPI','Giá» tÄƒng ca','Tiá»n tÄƒng ca','Phá»¥ cáº¥p chá»‹u thuáº¿','Phá»¥ cáº¥p khÃ´ng chá»‹u thuáº¿','Phá»¥ cáº¥p','ThÆ°á»Ÿng','Hoa há»“ng','Gross','BH NLÄ','BH doanh nghiá»‡p','Thuáº¿ TNCN','Táº¡m á»©ng/kháº¥u trá»«','Thá»±c nháº­n','Tá»•ng chi phÃ­ cÃ´ng ty','Tráº¡ng thÃ¡i','Ghi chÃº NV','Cáº£nh bÃ¡o'];
+        $excelRows = [];
+        $totalNet = 0;
+        foreach ($records as $idx => $r) {
+            $net = (float)($r['net'] ?? 0);
+            $totalNet += $net;
+            $excelRows[] = [$idx + 1, $r['employeeCode'] ?? '', $r['employeeName'] ?? '', $r['employeeEmail'] ?? '', $r['departmentName'] ?? '', $r['month'] ?? '', $r['workDays'] ?? '', $r['actualDays'] ?? '', $r['probationDays'] ?? 0, $r['officialDays'] ?? 0, $r['probationSalaryPercent'] ?? '', $r['baseEarned'] ?? 0, $r['kpiAmount'] ?? 0, $r['overtimeHours'] ?? '', $r['overtimePay'] ?? 0, $r['allowanceTaxable'] ?? 0, $r['allowanceNonTaxable'] ?? 0, $r['allowance'] ?? 0, $r['bonus'] ?? 0, $r['commission'] ?? 0, $r['gross'] ?? 0, $r['insurance'] ?? 0, $r['employerInsurance'] ?? 0, $r['tax'] ?? 0, $r['deduction'] ?? 0, $net, $r['companyTotalCost'] ?? 0, $r['status'] ?? '', $r['employeeNote'] ?? '', is_array($r['warnings'] ?? null) ? implode('; ', $r['warnings']) : ''];
+        }
+        $excelRows[] = ['', '', 'Tá»”NG Cá»˜NG', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', $totalNet, '', '', '', ''];
+        excel_download('bang-luong-chot-' . $month . '.xls', $headers, $excelRows, 'Báº¢NG LÆ¯Æ NG Tá»”NG Há»¢P THÃNG ' . $month);
+        $rows = [['MÃ£ nhÃ¢n viÃªn','Há» tÃªn','Email','PhÃ²ng ban','ThÃ¡ng','NgÃ y cÃ´ng','NgÃ y thá»±c táº¿','TÄƒng ca','Phá»¥ cáº¥p','ThÆ°á»Ÿng','Kháº¥u trá»«','Tráº¡ng thÃ¡i']];
+        foreach ($records as $r) $rows[] = [$r['employeeCode'] ?? '', $r['employeeName'] ?? '', $r['employeeEmail'] ?? '', $r['departmentName'] ?? '', $r['month'] ?? '', $r['workDays'] ?? '', $r['actualDays'] ?? '', $r['overtimeHours'] ?? '', $r['allowance'] ?? 0, $r['bonus'] ?? 0, $r['deduction'] ?? 0, $r['status'] ?? ''];
+        csv_download('bang-luong-thang-' . $month . '.csv', $rows);
+    }
+
+    if ($method === 'POST' && $path === '/api/employees') {
+        if (!is_hr($user)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n táº¡o há»“ sÆ¡ nhÃ¢n viÃªn.']);
+        $next = count($db['employees']) + 1;
+        $code = $body['code'] ?? ('VT-' . str_pad((string)$next, 4, '0', STR_PAD_LEFT));
+        $item = add_item($db, 'employees', 'E', ['code' => $code, 'status' => 'Äang lÃ m', 'systemRole' => 'employee', 'annualLeave' => 12] + $body);
+        $contractType = normalize_contract_type_value((string)($item['contractType'] ?? ($item['status'] === 'Thá»­ viá»‡c' ? 'probation_contract' : 'fixed_term_labor_contract')));
+        add_item($db, 'employeeContracts', 'CT', [
+            'employeeId' => $item['id'],
+            'contractNo' => 'HDLD-' . ($item['code'] ?? $item['id']) . '-' . date('Y'),
+            'title' => 'Há»£p Ä‘á»“ng lao Ä‘á»™ng - ' . ($item['fullName'] ?? ''),
+            'contractType' => $contractType,
+            'startDate' => $item['contractStartDate'] ?? ($item['startDate'] ?? ''),
+            'endDate' => $contractType === 'indefinite_labor_contract' ? '' : ($item['contractEndDate'] ?? ($item['probationEndDate'] ?? '')),
+            'renewalCount' => 0,
+            'previousContractId' => null,
+            'nextContractId' => null,
+            'isLatest' => true,
+            'isExceptionMultipleFixedTermAllowed' => false,
+            'renewalDecisionStatus' => 'not_started',
+            'status' => 'active',
+            'sentAt' => date(DATE_ATOM),
+            'updatedAt' => date(DATE_ATOM),
+            'contentHtml' => '<p>Há»£p Ä‘á»“ng lao Ä‘á»™ng Ä‘Ã£ Ä‘Æ°á»£c cáº¥p vÃ o tÃ i khoáº£n nhÃ¢n viÃªn.</p>',
+        ]);
+        write_state($pdo, $table, $db);
+        respond(201, $item);
+    }
+
+    if ($method === 'POST' && $path === '/api/candidates') {
+        if (!is_hr($user)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n táº¡o há»“ sÆ¡ á»©ng viÃªn.']);
+        $item = add_item($db, 'candidates', 'C', ['stage' => 'Ná»™p há»“ sÆ¡', 'score' => 0] + $body);
+        write_state($pdo, $table, $db);
+        respond(201, $item);
+    }
+
+    if ($method === 'POST' && $path === '/api/trainings') {
+        if (!is_hr($user)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n táº¡o khÃ³a Ä‘Ã o táº¡o.']);
+        $item = add_item($db, 'trainings', 'T', $body);
+        write_state($pdo, $table, $db);
+        respond(201, $item);
+    }
+
+    if ($method === 'POST' && $path === '/api/notifications') {
+        if (!has_role($user, ['hr_admin','hr_staff','director','manager'])) respond(403, ['error' => 'NhÃ¢n viÃªn khÃ´ng cÃ³ quyá»n gá»­i thÃ´ng bÃ¡o.']);
+        $item = add_item($db, 'notifications', 'N', ['senderId' => $user['id'], 'senderRole' => $user['role']] + $body);
+        write_state($pdo, $table, $db);
+        respond(201, $item);
+    }
+
+    if ($method === 'POST' && $path === '/api/leave/requests') {
+        $employeeId = $body['employeeId'] ?? ($user['id'] ?? '');
+        if (!can_access_employee($db, $user, $employeeId)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n gá»­i Ä‘Æ¡n nghá»‰ phÃ©p cho nhÃ¢n viÃªn nÃ y.']);
+        $employee = employee_by_id($db, $employeeId) ?? [];
+        $days = business_days_for_employee((string)($body['startDate'] ?? ''), (string)($body['endDate'] ?? ''), $employee, !empty($body['halfStart']), !empty($body['halfEnd']));
+        if ($days <= 0) respond(422, ['error' => 'NgÃ y nghá»‰ khÃ´ng há»£p lá»‡ hoáº·c khÃ´ng cÃ³ ngÃ y lÃ m viá»‡c.']);
+        $status = has_role($user, ['manager']) && $employeeId !== ($user['id'] ?? '') ? 'PENDING_HR' : 'PENDING_MANAGER';
+        $item = add_item($db, 'leaveRequests', 'LR', array_merge($body, ['employeeId' => $employeeId, 'days' => $days, 'status' => $status, 'approverNote' => '']));
+        write_state($pdo, $table, $db);
+        respond(201, $item);
+    }
+
+    if ($method === 'POST' && $path === '/api/overtime') {
+        $employeeId = $body['employeeId'] ?? ($user['id'] ?? '');
+        if (!can_submit_overtime_for_employee($db, $user, $employeeId)) respond(403, ['error' => 'Chá»‰ nhÃ¢n viÃªn hoáº·c trÆ°á»Ÿng phÃ²ng cÃ¹ng phÃ²ng ban Ä‘Æ°á»£c Ä‘Äƒng kÃ½ tÄƒng ca.']);
+        $employee = employee_by_id($db, $employeeId) ?? [];
+        if (!$employee) respond(404, ['error' => 'KhÃ´ng tÃ¬m tháº¥y nhÃ¢n viÃªn Ä‘Äƒng kÃ½ tÄƒng ca.']);
+        $reason = trim((string)($body['reason'] ?? ''));
+        $overtimeTask = trim((string)($body['overtimeTask'] ?? ($body['task'] ?? '')));
+        $overtimeLocation = trim((string)($body['overtimeLocation'] ?? ($body['location'] ?? '')));
+        if ($reason === '' || $overtimeTask === '' || $overtimeLocation === '') respond(422, ['error' => 'Vui lÃ²ng nháº­p Ä‘á»§ lÃ½ do, cÃ´ng viá»‡c vÃ  Ä‘á»‹a Ä‘iá»ƒm tÄƒng ca.']);
+        $start = strtotime('1970-01-01 ' . ($body['startTime'] ?? '00:00'));
+        $end = strtotime('1970-01-01 ' . ($body['endTime'] ?? '00:00'));
+        if ($end <= $start) $end += 86400;
+        $grossHours = round(($end - $start) / 3600, 2);
+        $breakMinutes = max(0.0, (float)($body['breakMinutes'] ?? 0));
+        $hours = round(max(0, $grossHours - $breakMinutes / 60), 2);
+        if ($grossHours <= 0 || $hours <= 0) respond(422, ['error' => 'Giá» tÄƒng ca khÃ´ng há»£p lá»‡ sau khi trá»« thá»i gian nghá»‰ giá»¯a giá».']);
+        $month = month_of($body['date'] ?? '');
+        $monthlyHoursBefore = 0.0;
+        foreach ($db['overtimeRequests'] as $row) {
+            if (($row['employeeId'] ?? '') === $employeeId && str_starts_with((string)($row['date'] ?? ''), $month) && !in_array($row['status'] ?? '', ['REJECTED','REVOKED'], true)) {
+                $monthlyHoursBefore += (float)($row['hours'] ?? 0);
+            }
+        }
+        $monthlyHoursAfter = $monthlyHoursBefore + $hours;
+        $validDayTypes = ['weekday', 'weekly_day_off', 'public_holiday', 'paid_leave_day'];
+        $dayType = in_array(($body['dayType'] ?? ''), $validDayTypes, true) ? $body['dayType'] : 'weekday';
+        $manager = null;
+        foreach ($db['employees'] as $candidate) {
+            if (($candidate['departmentId'] ?? '') === (($employee)['departmentId'] ?? '') && ($candidate['systemRole'] ?? '') === 'manager') $manager = $candidate;
+        }
+        $item = add_item($db, 'overtimeRequests', 'OT', array_merge($body, [
+            'employeeId' => $employeeId,
+            'reason' => $reason,
+            'overtimeTask' => $overtimeTask,
+            'overtimeLocation' => $overtimeLocation,
+            'dayType' => $dayType,
+            'isNightOvertime' => night_overlap_hours_php((string)($body['startTime'] ?? ''), (string)($body['endTime'] ?? '')) > 0,
+            'breakMinutes' => $breakMinutes,
+            'grossOvertimeHours' => $grossHours,
+            'actualOvertimeHours' => $hours,
+            'hours' => $hours,
+            'requestedHours' => $grossHours,
+            'month' => $month,
+            'status' => 'SUBMITTED',
+            'approverNote' => '',
+            'managerApprovalStatus' => 'pending',
+            'directorApprovalStatus' => 'pending',
+            'hrConfirmationStatus' => 'pending',
+            'employeeConsent' => false,
+            'payableOvertimeHours' => 0,
+            'monthlyHoursBefore' => $monthlyHoursBefore,
+            'monthlyHoursAfter' => $monthlyHoursAfter,
+            'overMonthlyLimit' => $monthlyHoursAfter > 40,
+            'managerId' => $manager['id'] ?? '',
+            'managerName' => $manager['fullName'] ?? ''
+        ]));
+        write_state($pdo, $table, $db);
+        respond(201, $item);
+    }
+
+    if ($method === 'POST' && $path === '/api/attendance/preflight') {
+        $employeeId = ($body['source'] ?? '') === 'wifi_portal' ? ($user['id'] ?? '') : ($body['employeeId'] ?? '');
+        if (!$employeeId) respond(422, ['error' => 'Thiáº¿u nhÃ¢n viÃªn cháº¥m cÃ´ng.']);
+        if (!can_access_employee($db, $user, $employeeId)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n ghi nháº­n cháº¥m cÃ´ng cho nhÃ¢n viÃªn nÃ y.']);
+        $employee = employee_by_id($db, $employeeId) ?? [];
+        if (!$employee) respond(404, ['error' => 'KhÃ´ng tÃ¬m tháº¥y há»“ sÆ¡ nhÃ¢n viÃªn Ä‘á»ƒ cháº¥m cÃ´ng.']);
+        $wifiPortal = ($body['source'] ?? '') === 'wifi_portal';
+        $clientIp = client_ip($config);
+        $deviceId = (string)($body['deviceId'] ?? ($body['fingerprint'] ?? ''));
+        $action = $body['action'] ?? 'checkin';
+        $today = $body['date'] ?? date('Y-m-d');
+        if (!$wifiPortal) respond(400, ['error' => 'Preflight chá»‰ dÃ¹ng cho cháº¥m cÃ´ng WiFi.']);
+        if (($config['require_mobile_device'] ?? true) && !request_is_mobile()) respond(403, ['error' => 'Chá»‰ cháº¥m cÃ´ng báº±ng Ä‘iá»‡n thoáº¡i.']);
+        if (!office_ip_allowed($config, $clientIp)) {
+            $officeIps = $config['office_ips'] ?? [];
+            if (is_string($officeIps)) $officeIps = array_filter(array_map('trim', explode(',', $officeIps)));
+            $message = empty($officeIps)
+                ? 'ChÆ°a cáº¥u hÃ¬nh IP vÄƒn phÃ²ng há»£p lá»‡ trong api/config.php.'
+                : "Chá»‰ cháº¥m cÃ´ng khi káº¿t ná»‘i WiFi cÃ´ng ty. IP hiá»‡n táº¡i: $clientIp";
+            respond(403, ['error' => $message]);
+        }
+        if ($deviceId === '') respond(422, ['error' => 'KhÃ´ng nháº­n diá»‡n Ä‘Æ°á»£c thiáº¿t bá»‹ cháº¥m cÃ´ng.']);
+        foreach ($db['employees'] as $other) {
+            if (($other['id'] ?? '') !== $employeeId && !empty($other['deviceFingerprint']) && ($other['deviceFingerprint'] ?? '') === $deviceId) {
+                respond(403, ['error' => 'Thiáº¿t bá»‹ nÃ y Ä‘Ã£ Ä‘Æ°á»£c Ä‘Äƒng kÃ½ cho nhÃ¢n viÃªn khÃ¡c.']);
+            }
+        }
+        $registeredDevice = $employee['deviceFingerprint'] ?? '';
+        if (!$registeredDevice && !($config['auto_register_devices'] ?? false)) {
+            $hasPending = false;
+            foreach ($db['deviceRequests'] as $request) {
+                $requestDeviceId = $request['deviceId'] ?? ($request['fingerprint'] ?? '');
+                if (($request['employeeId'] ?? '') === $employeeId && $requestDeviceId === $deviceId && ($request['status'] ?? '') === 'PENDING') $hasPending = true;
+            }
+            if (!$hasPending) {
+                $deptById = department_by_id($db);
+                $dept = $deptById[$employee['departmentId'] ?? ''] ?? [];
+                add_item($db, 'deviceRequests', 'DR', [
+                    'employeeId' => $employeeId,
+                    'employeeCode' => $employee['code'] ?? '',
+                    'employeeName' => $employee['fullName'] ?? '',
+                    'departmentName' => $dept['name'] ?? '',
+                    'deviceId' => $deviceId,
+                    'fingerprint' => $deviceId,
+                    'requestIp' => $clientIp,
+                    'userAgent' => $_SERVER['HTTP_USER_AGENT'] ?? '',
+                    'status' => 'PENDING',
+                ]);
+                write_state($pdo, $table, $db);
+            }
+            respond(403, ['error' => 'Thiáº¿t bá»‹ chÆ°a Ä‘Æ°á»£c Ä‘Äƒng kÃ½. Há»‡ thá»‘ng Ä‘Ã£ gá»­i yÃªu cáº§u chá» HR duyá»‡t thiáº¿t bá»‹ nÃ y.']);
+        }
+        if ($registeredDevice && $registeredDevice !== $deviceId) respond(403, ['error' => 'Thiáº¿t bá»‹ khÃ´ng khá»›p vá»›i thiáº¿t bá»‹ Ä‘Ã£ Ä‘Äƒng kÃ½.']);
+        $canCheckout = false;
+        foreach ($db['attendanceLogs'] as $log) {
+            if (($log['date'] ?? '') !== $today) continue;
+            if (($log['deviceId'] ?? '') === $deviceId && ($log['employeeId'] ?? '') !== $employeeId) {
+                respond(403, ['error' => 'Thiáº¿t bá»‹ nÃ y Ä‘Ã£ Ä‘Æ°á»£c dÃ¹ng Ä‘á»ƒ cháº¥m cÃ´ng cho nhÃ¢n viÃªn khÃ¡c trong ngÃ y hÃ´m nay.']);
+            }
+            if (($log['employeeId'] ?? '') !== $employeeId) continue;
+            if ($action === 'checkin' && !empty($log['checkIn'])) respond(409, ['error' => 'HÃ´m nay Ä‘Ã£ check-in rá»“i.']);
+            if ($action === 'checkout') {
+                if (empty($log['checkIn'])) respond(400, ['error' => 'Báº¡n chÆ°a check-in hÃ´m nay.']);
+                if (!empty($log['checkOut'])) respond(409, ['error' => 'HÃ´m nay Ä‘Ã£ check-out rá»“i.']);
+                $canCheckout = true;
+            }
+        }
+        if ($action === 'checkout' && !$canCheckout) respond(400, ['error' => 'Báº¡n chÆ°a check-in hÃ´m nay.']);
+        respond(200, ['ok' => true, 'clientIp' => $clientIp, 'serverTime' => date(DATE_ATOM)]);
+    }
+
+    if ($method === 'POST' && $path === '/api/attendance') {
+        $employeeId = ($body['source'] ?? '') === 'wifi_portal' ? ($user['id'] ?? '') : ($body['employeeId'] ?? '');
+        if (!$employeeId) respond(422, ['error' => 'Thiáº¿u nhÃ¢n viÃªn cháº¥m cÃ´ng.']);
+        if (!can_access_employee($db, $user, $employeeId)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n ghi nháº­n cháº¥m cÃ´ng cho nhÃ¢n viÃªn nÃ y.']);
+        $employee = employee_by_id($db, $employeeId) ?? [];
+        if (!$employee) respond(404, ['error' => 'KhÃ´ng tÃ¬m tháº¥y há»“ sÆ¡ nhÃ¢n viÃªn Ä‘á»ƒ cháº¥m cÃ´ng.']);
+        $shiftStart = $employee['shiftStart'] ?? '08:00';
+        $shiftEnd = $employee['shiftEnd'] ?? '17:00';
+        $wifiPortal = ($body['source'] ?? '') === 'wifi_portal';
+        $clientIp = client_ip($config);
+        $deviceId = (string)($body['deviceId'] ?? ($body['fingerprint'] ?? ''));
+        if ($wifiPortal) {
+            if (($config['require_mobile_device'] ?? true) && !request_is_mobile()) {
+                respond(403, ['error' => 'Chá»‰ cháº¥m cÃ´ng báº±ng Ä‘iá»‡n thoáº¡i.']);
+            }
+            if (!office_ip_allowed($config, $clientIp)) {
+                $officeIps = $config['office_ips'] ?? [];
+                if (is_string($officeIps)) $officeIps = array_filter(array_map('trim', explode(',', $officeIps)));
+                $message = empty($officeIps)
+                    ? 'ChÆ°a cáº¥u hÃ¬nh IP vÄƒn phÃ²ng há»£p lá»‡ trong api/config.php.'
+                    : "Chá»‰ cháº¥m cÃ´ng khi káº¿t ná»‘i WiFi cÃ´ng ty. IP hiá»‡n táº¡i: $clientIp";
+                respond(403, ['error' => $message]);
+            }
+            if ($deviceId === '') respond(422, ['error' => 'KhÃ´ng nháº­n diá»‡n Ä‘Æ°á»£c thiáº¿t bá»‹ cháº¥m cÃ´ng.']);
+            foreach ($db['employees'] as $other) {
+                if (($other['id'] ?? '') !== $employeeId && !empty($other['deviceFingerprint']) && ($other['deviceFingerprint'] ?? '') === $deviceId) {
+                    respond(403, ['error' => 'Thiáº¿t bá»‹ nÃ y Ä‘Ã£ Ä‘Æ°á»£c Ä‘Äƒng kÃ½ cho nhÃ¢n viÃªn khÃ¡c.']);
+                }
+            }
+            $registeredDevice = $employee['deviceFingerprint'] ?? '';
+            if (!$registeredDevice && !($config['auto_register_devices'] ?? false)) {
+                $hasPending = false;
+                foreach ($db['deviceRequests'] as $request) {
+                    $requestDeviceId = $request['deviceId'] ?? ($request['fingerprint'] ?? '');
+                    if (($request['employeeId'] ?? '') === $employeeId && $requestDeviceId === $deviceId && ($request['status'] ?? '') === 'PENDING') $hasPending = true;
+                }
+                if (!$hasPending) {
+                    $deptById = department_by_id($db);
+                    $dept = $deptById[$employee['departmentId'] ?? ''] ?? [];
+                    add_item($db, 'deviceRequests', 'DR', [
+                        'employeeId' => $employeeId,
+                        'employeeCode' => $employee['code'] ?? '',
+                        'employeeName' => $employee['fullName'] ?? '',
+                        'departmentName' => $dept['name'] ?? '',
+                        'deviceId' => $deviceId,
+                        'fingerprint' => $deviceId,
+                        'requestIp' => $clientIp,
+                        'userAgent' => $_SERVER['HTTP_USER_AGENT'] ?? '',
+                        'status' => 'PENDING',
+                    ]);
+                    write_state($pdo, $table, $db);
+                }
+                respond(403, ['error' => 'Thiáº¿t bá»‹ chÆ°a Ä‘Æ°á»£c Ä‘Äƒng kÃ½. Há»‡ thá»‘ng Ä‘Ã£ gá»­i yÃªu cáº§u chá» HR duyá»‡t thiáº¿t bá»‹ nÃ y.']);
+            }
+            if ($registeredDevice && $registeredDevice !== $deviceId) {
+                respond(403, ['error' => 'Thiáº¿t bá»‹ khÃ´ng khá»›p vá»›i thiáº¿t bá»‹ Ä‘Ã£ Ä‘Äƒng kÃ½.']);
+            }
+            if (!$registeredDevice && ($config['auto_register_devices'] ?? false)) {
+                $employeeIndex = find_index($db['employees'], $employeeId);
+                if ($employeeIndex >= 0) {
+                    $db['employees'][$employeeIndex]['deviceFingerprint'] = $deviceId;
+                    $db['employees'][$employeeIndex]['deviceRegisteredAt'] = date(DATE_ATOM);
+                }
+            }
+            if (empty($body['selfieDataUrl'])) respond(422, ['error' => 'Vui lÃ²ng chá»¥p áº£nh selfie Ä‘á»ƒ cháº¥m cÃ´ng.']);
+        } else {
+            if (($user['role'] ?? '') !== 'manager') respond(403, ['error' => 'Chá»‰ trÆ°á»Ÿng phÃ²ng Ä‘Æ°á»£c ghi nháº­n cháº¥m cÃ´ng thá»§ cÃ´ng.']);
+            $manager = actor($db, $user);
+            if (!$manager || (($manager['departmentId'] ?? '') !== ($employee['departmentId'] ?? ''))) {
+                respond(403, ['error' => 'TrÆ°á»Ÿng phÃ²ng chá»‰ Ä‘Æ°á»£c ghi nháº­n cháº¥m cÃ´ng thá»§ cÃ´ng cho nhÃ¢n viÃªn cÃ¹ng phÃ²ng ban.']);
+            }
+        }
+        $action = $body['action'] ?? 'checkin';
+        $today = $body['date'] ?? date('Y-m-d');
+        $time = $action === 'checkout' ? ($body['checkOut'] ?? date('H:i')) : ($body['checkIn'] ?? date('H:i'));
+        foreach ($db['attendanceLogs'] as &$log) {
+            if (($log['employeeId'] ?? '') === $employeeId && ($log['date'] ?? '') === $today) {
+                if ($action === 'checkin' && !empty($log['checkIn'])) respond(409, ['error' => 'HÃ´m nay Ä‘Ã£ check-in rá»“i.']);
+                if ($action === 'checkout') {
+                    if (empty($log['checkIn'])) respond(400, ['error' => 'Báº¡n chÆ°a check-in hÃ´m nay.']);
+                    if (!empty($log['checkOut'])) respond(409, ['error' => 'HÃ´m nay Ä‘Ã£ check-out rá»“i.']);
+                    $selfieUrl = $wifiPortal ? save_attendance_selfie($body, $employee, 'checkout') : null;
+                    $log['checkOut'] = $time;
+                    $log['deviceId'] = $deviceId ?: ($log['deviceId'] ?? '');
+                    $log['shiftStart'] = $log['shiftStart'] ?? $shiftStart;
+                    $log['shiftEnd'] = $log['shiftEnd'] ?? $shiftEnd;
+                    $log['totalHours'] = hours_between($log['checkIn'] ?? '', $log['checkOut'] ?? '');
+                    $log['overtimeHours'] = max(0, round((float)($log['totalHours'] ?? 0) - hours_between($shiftStart, $shiftEnd), 2));
+                    $checkoutMinutes = minutes_from_time($log['checkOut'] ?? '');
+                    $shiftEndMinutes = minutes_from_time($shiftEnd);
+                    $log['earlyLeaveMinutes'] = ($checkoutMinutes !== null && $shiftEndMinutes !== null) ? max(0, $shiftEndMinutes - $checkoutMinutes) : 0;
+                    $log['isEarlyLeave'] = ($log['earlyLeaveMinutes'] ?? 0) > 0;
+                    if ($selfieUrl) {
+                        $log['checkOutSelfieUrl'] = $selfieUrl;
+                        $log['checkOutSelfieAt'] = date(DATE_ATOM);
+                        $log['checkOutSelfieIp'] = $clientIp;
+                    }
+                    write_state($pdo, $table, $db);
+                    respond(200, $log + ['success' => true, 'time' => $time]);
+                }
+            }
+        }
+        unset($log);
+        $checkinMinutes = minutes_from_time($time);
+        $shiftStartMinutes = minutes_from_time($shiftStart);
+        $lateMinutes = ($checkinMinutes !== null && $shiftStartMinutes !== null) ? max(0, $checkinMinutes - $shiftStartMinutes) : 0;
+        $selfieUrl = $wifiPortal ? save_attendance_selfie($body, $employee, 'checkin') : null;
+        $attendanceBody = $body;
+        unset($attendanceBody['selfieDataUrl']);
+        $item = add_item($db, 'attendanceLogs', 'A', array_merge($attendanceBody, ['employeeId' => $employeeId, 'date' => $today, 'checkIn' => $time, 'checkOut' => '', 'mode' => $body['mode'] ?? 'Cháº¥m cÃ´ng Wifi', 'clientIp' => $clientIp, 'deviceId' => $deviceId]));
+        $db['attendanceLogs'][0]['lateMinutes'] = $lateMinutes;
+        $db['attendanceLogs'][0]['isLate'] = $lateMinutes > 0;
+        $db['attendanceLogs'][0]['earlyLeaveMinutes'] = 0;
+        $db['attendanceLogs'][0]['isEarlyLeave'] = false;
+        $db['attendanceLogs'][0]['shiftStart'] = $shiftStart;
+        $db['attendanceLogs'][0]['shiftEnd'] = $shiftEnd;
+        if ($selfieUrl) {
+            $db['attendanceLogs'][0]['checkInSelfieUrl'] = $selfieUrl;
+            $db['attendanceLogs'][0]['checkInSelfieAt'] = date(DATE_ATOM);
+            $db['attendanceLogs'][0]['checkInSelfieIp'] = $clientIp;
+        }
+        $item = $db['attendanceLogs'][0];
+        write_state($pdo, $table, $db);
+        respond(201, $item + ['success' => true, 'time' => $time]);
+    }
+
+    if ($method === 'POST' && $path === '/api/payroll/calculate') {
+        if (!is_hr($user)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n cháº¡y tÃ­nh lÆ°Æ¡ng.']);
+        $month = $body['month'] ?? date('Y-m');
+        $results = [];
+        $targetEmployeeId = (string)($body['employeeId'] ?? '');
+        foreach ($db['employees'] as $employee) {
+            if (($employee['status'] ?? '') === 'ÄÃ£ nghá»‰ viá»‡c') continue;
+            $employeeId = $employee['id'];
+            if ($targetEmployeeId !== '' && $employeeId !== $targetEmployeeId) continue;
+            $attendanceDates = attendance_dates_in_month($db, $employeeId, $month);
+            $leaveSummary = approved_leave_summary_in_month($db, $employee, $month);
+            $attendanceDays = count($attendanceDates);
+            $paidLeaveDays = (float)($leaveSummary['paidDays'] ?? 0);
+            $paidHolidayDays = 0.0;
+            $payrollPaidDays = $attendanceDays + $paidLeaveDays + $paidHolidayDays;
+            $actualDays = $payrollPaidDays;
+            $standardWorkDays = employee_standard_work_days($employee);
+            $ot = approved_overtime_breakdown_in_month($db, $employee, $month, $standardWorkDays, 8);
+            $record = enrich_payroll_record(['employeeId' => $employeeId, 'month' => $month, 'workDays' => $standardWorkDays, 'attendanceDays' => $attendanceDays, 'paidLeaveDays' => $paidLeaveDays, 'paidHolidayDays' => $paidHolidayDays, 'payrollPaidDays' => $payrollPaidDays, 'actualDays' => $actualDays, 'attendanceDates' => $attendanceDates, 'approvedLeaveDays' => $leaveSummary['days'] ?? 0, 'unpaidApprovedLeaveDays' => $leaveSummary['unpaidDays'] ?? 0, 'bhxhSickLeaveDays' => $leaveSummary['bhxhSickLeaveDays'] ?? 0, 'bhxhSickLeaveBenefit' => round($leaveSummary['bhxhSickLeaveBenefit'] ?? 0), 'overtimeHours' => $ot['overtimeHours'], 'probationOvertimeHours' => $ot['probationOvertimeHours'], 'officialOvertimeHours' => $ot['officialOvertimeHours'], 'overtimePay' => round($ot['overtimePay']), 'bonus' => 0, 'deduction' => 0, 'pitCalculationMode' => 'auto', 'status' => 'NhÃ¡p'], $employee, insurance_policies($db));
+            $record['warnings'] = array_values(array_unique(array_merge($record['warnings'] ?? [], payroll_contract_warnings($db, $employee))));
+            $existingIndex = -1;
+            foreach ($db['payrollRecords'] as $idx => $existing) {
+                if (($existing['employeeId'] ?? '') === $employeeId && ($existing['month'] ?? '') === $month) $existingIndex = $idx;
+            }
+            if ($existingIndex >= 0) {
+                $db['payrollRecords'][$existingIndex] = array_merge($db['payrollRecords'][$existingIndex], $record, ['updatedAt' => date(DATE_ATOM)]);
+                $results[] = $db['payrollRecords'][$existingIndex];
+            } else {
+                $db['payrollRecords'][] = ['id' => id_for('P'), 'createdAt' => date(DATE_ATOM)] + $record;
+                $results[] = $record;
+            }
+        }
+        write_state($pdo, $table, $db);
+        respond(200, ['month' => $month, 'results' => $results]);
+    }
+
+    if ($method === 'POST' && $path === '/api/payroll/finalize-month') {
+        if (!is_hr($user)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n chá»‘t lÆ°Æ¡ng.']);
+        $month = (string)($body['month'] ?? date('Y-m'));
+        $count = 0;
+        foreach ($db['payrollRecords'] as $idx => $record) {
+            if (($record['month'] ?? '') === $month && ($record['status'] ?? '') === 'EMPLOYEE_CONFIRMED') {
+                $db['payrollRecords'][$idx]['status'] = 'FINALIZED';
+                $db['payrollRecords'][$idx]['finalizedAt'] = date(DATE_ATOM);
+                $count++;
+            }
+        }
+        write_state($pdo, $table, $db);
+        respond(200, ['month' => $month, 'finalized' => $count]);
+    }
+
+    if ($method === 'POST' && $path === '/api/payroll') {
+        if (!is_hr($user)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n táº¡o báº£ng lÆ°Æ¡ng.']);
+        $employee = employee_by_id($db, $body['employeeId'] ?? '') ?? [];
+        $payrollBody = $body;
+        if (!isset($payrollBody['workDays']) || !is_numeric($payrollBody['workDays']) || (float)$payrollBody['workDays'] <= 0) {
+            $payrollBody['workDays'] = employee_standard_work_days($employee);
+        }
+        if (isset($payrollBody['allowance']) && is_numeric($payrollBody['allowance']) && (float)$payrollBody['allowance'] <= 0) {
+            unset($payrollBody['allowance']);
+        }
+        $pitMode = (($payrollBody['pitCalculationMode'] ?? 'auto') === 'manual') ? 'manual' : 'auto';
+        if ($pitMode === 'manual') {
+            $manualPitAmount = money_value($payrollBody, 'manualPitAmount');
+            $manualPitReason = trim((string)($payrollBody['manualPitReason'] ?? ''));
+            if (!can_manual_pit($user)) respond(403, ['error' => 'Chá»‰ HR Admin hoáº·c Payroll Admin Ä‘Æ°á»£c nháº­p thuáº¿ TNCN thá»§ cÃ´ng.']);
+            if ($manualPitAmount < 0 || $manualPitReason === '') respond(422, ['error' => 'Nháº­p thuáº¿ TNCN thá»§ cÃ´ng cáº§n sá»‘ tiá»n vÃ  lÃ½ do.']);
+            $payrollBody['manualPitAmount'] = $manualPitAmount;
+            $payrollBody['manualPitReason'] = $manualPitReason;
+            $payrollBody['manualPitUpdatedBy'] = $user['id'] ?? ($user['username'] ?? '');
+            $payrollBody['manualPitUpdatedAt'] = date(DATE_ATOM);
+        }
+        $payrollBody['pitCalculationMode'] = $pitMode;
+        if (!array_key_exists('overtimeHours', $payrollBody) || !array_key_exists('overtimePay', $payrollBody)) {
+            $ot = approved_overtime_breakdown_in_month($db, $employee, (string)($body['month'] ?? ''), (float)$payrollBody['workDays'], 8);
+            $payrollBody['overtimeHours'] = $ot['overtimeHours'];
+            $payrollBody['probationOvertimeHours'] = $ot['probationOvertimeHours'];
+            $payrollBody['officialOvertimeHours'] = $ot['officialOvertimeHours'];
+            $payrollBody['overtimePay'] = round($ot['overtimePay']);
+        }
+        $record = enrich_payroll_record(array_merge($payrollBody, ['status' => 'NhÃ¡p']), $employee, insurance_policies($db));
+        $existingIndex = -1;
+        foreach ($db['payrollRecords'] as $idx => $existing) {
+            if (($existing['employeeId'] ?? '') === ($record['employeeId'] ?? '') && ($existing['month'] ?? '') === ($record['month'] ?? '')) $existingIndex = $idx;
+        }
+        if ($existingIndex >= 0) {
+            $db['payrollRecords'][$existingIndex] = array_merge($db['payrollRecords'][$existingIndex], $record, ['updatedAt' => date(DATE_ATOM)]);
+            $item = $db['payrollRecords'][$existingIndex];
+        } else {
+            $item = add_item($db, 'payrollRecords', 'P', $record);
+        }
+        if (($record['pitCalculationMode'] ?? 'auto') === 'manual') {
+            array_unshift($db['auditLogs'], [
+                'id' => id_for('A'),
+                'actorId' => $user['id'] ?? '',
+                'actorName' => $user['username'] ?? ($user['role'] ?? ''),
+                'action' => 'MANUAL_PIT',
+                'target' => $item['id'] ?? '',
+                'content' => 'Nháº­p tay thuáº¿ TNCN ká»³ ' . ($record['month'] ?? '') . ': ' . ($record['manualPitAmount'] ?? 0) . '. LÃ½ do: ' . ($record['manualPitReason'] ?? ''),
+                'createdAt' => date(DATE_ATOM),
+            ]);
+        }
+        write_state($pdo, $table, $db);
+        respond(201, $item);
+    }
+
+    if ($method === 'PUT' && preg_match('#^/api/leave/requests/([^/]+)/(approve|reject|revoke|cancel)$#', $path, $m)) {
+        $i = find_index($db['leaveRequests'], $m[1]);
+        if ($i < 0) respond(404, ['error' => 'KhÃ´ng tÃ¬m tháº¥y Ä‘Æ¡n nghá»‰ phÃ©p.']);
+        $request = $db['leaveRequests'][$i];
+        $statusNow = $request['status'] ?? '';
+        $action = $m[2];
+        if ($action === 'revoke' || $action === 'cancel') {
+            if (!is_hr($user) && (($user['id'] ?? '') !== ($request['employeeId'] ?? '') || !str_starts_with((string)$statusNow, 'PENDING'))) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n há»§y Ä‘Æ¡n nÃ y.']);
+            $db['leaveRequests'][$i]['status'] = $action === 'cancel' ? 'CANCELLED' : 'REVOKED';
+        } else {
+            $canManager = manager_same_department($db, $user, $request['employeeId'] ?? '') && in_array($statusNow, ['PENDING_MANAGER','PENDING_L1'], true);
+            $canHr = is_hr($user) && in_array($statusNow, ['PENDING_HR','PENDING_L2'], true);
+            $canDirector = ($user['role'] ?? '') === 'director' && $statusNow === 'PENDING_DIRECTOR';
+            if (!$canManager && !$canHr && !$canDirector) respond(403, ['error' => 'ÄÆ¡n nghá»‰ phÃ©p chÆ°a Ä‘Ãºng bÆ°á»›c duyá»‡t cá»§a vai trÃ² hiá»‡n táº¡i.']);
+            if ($action === 'reject') {
+                $db['leaveRequests'][$i]['status'] = 'REJECTED';
+            } elseif ($canManager) {
+                $db['leaveRequests'][$i]['status'] = 'PENDING_HR';
+            } else {
+                $db['leaveRequests'][$i]['status'] = 'APPROVED';
+            }
+        }
+        $db['leaveRequests'][$i]['approverNote'] = $body['note'] ?? '';
+        write_state($pdo, $table, $db);
+        respond(200, $db['leaveRequests'][$i]);
+    }
+
+    if ($method === 'PUT' && preg_match('#^/api/overtime/([^/]+)/(approve|reject|submit-director|confirm|hr-confirm|payroll-lock)$#', $path, $m)) {
+        $i = find_index($db['overtimeRequests'], $m[1]);
+        if ($i < 0) respond(404, ['error' => 'KhÃ´ng tÃ¬m tháº¥y Ä‘Æ¡n tÄƒng ca.']);
+        $request = $db['overtimeRequests'][$i];
+        $statusNow = $request['status'] ?? '';
+        $action = $m[2] === 'submit-director' ? 'approve' : $m[2];
+        $canManager = manager_same_department($db, $user, $request['employeeId'] ?? '');
+        $canHr = is_hr($user);
+        $canDirector = ($user['role'] ?? '') === 'director';
+        if ($action === 'approve') {
+            if (in_array($statusNow, ['SUBMITTED', 'PENDING', 'PENDING_MANAGER'], true)) {
+                if (!$canManager && !$canHr) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n duyá»‡t bÆ°á»›c trÆ°á»Ÿng phÃ²ng.']);
+                $db['overtimeRequests'][$i]['status'] = 'MANAGER_APPROVED';
+                $db['overtimeRequests'][$i]['managerApprovalStatus'] = 'approved';
+                $db['overtimeRequests'][$i]['managerApprovedAt'] = date(DATE_ATOM);
+                $db['overtimeRequests'][$i]['managerNote'] = $body['note'] ?? ($db['overtimeRequests'][$i]['managerNote'] ?? '');
+            } elseif (in_array($statusNow, ['MANAGER_APPROVED', 'PENDING_DIRECTOR'], true)) {
+                if (!$canDirector) respond(403, ['error' => 'Chá»‰ Ban GiÃ¡m Ä‘á»‘c Ä‘Æ°á»£c duyá»‡t bÆ°á»›c nÃ y.']);
+                $db['overtimeRequests'][$i]['status'] = 'DIRECTOR_APPROVED';
+                $db['overtimeRequests'][$i]['directorApprovalStatus'] = 'approved';
+                $db['overtimeRequests'][$i]['directorApprovedAt'] = date(DATE_ATOM);
+                $db['overtimeRequests'][$i]['directorNote'] = $body['note'] ?? ($db['overtimeRequests'][$i]['directorNote'] ?? '');
+            } else {
+                respond(422, ['error' => 'ÄÆ¡n tÄƒng ca chÆ°a Ä‘Ãºng bÆ°á»›c duyá»‡t.']);
+            }
+            $db['overtimeRequests'][$i]['approverNote'] = $body['note'] ?? '';
+        } elseif ($action === 'confirm') {
+            if (($user['id'] ?? '') !== ($request['employeeId'] ?? '')) respond(403, ['error' => 'Báº¡n chá»‰ Ä‘Æ°á»£c xÃ¡c nháº­n Ä‘Æ¡n tÄƒng ca cá»§a chÃ­nh mÃ¬nh.']);
+            if (!in_array($statusNow, ['DIRECTOR_APPROVED', 'APPROVED'], true)) respond(422, ['error' => 'Chá»‰ xÃ¡c nháº­n sau khi Ban GiÃ¡m Ä‘á»‘c Ä‘Ã£ duyá»‡t.']);
+            if ($statusNow === 'APPROVED' && (!((($request['managerApprovalStatus'] ?? '') === 'approved') || !empty($request['managerApprovedAt'])) || !((($request['directorApprovalStatus'] ?? '') === 'approved') || !empty($request['directorApprovedAt'])))) respond(422, ['error' => 'ÄÆ¡n tÄƒng ca APPROVED cÅ© thiáº¿u dáº¥u duyá»‡t trÆ°á»Ÿng phÃ²ng/BGÄ, cáº§n HR rÃ  soÃ¡t láº¡i trÆ°á»›c khi tÃ­nh lÆ°Æ¡ng.']);
+            $db['overtimeRequests'][$i]['status'] = 'EMPLOYEE_CONFIRMED';
+            $db['overtimeRequests'][$i]['employeeConsent'] = true;
+            $db['overtimeRequests'][$i]['employeeConfirmedAt'] = date(DATE_ATOM);
+            $db['overtimeRequests'][$i]['employeeNote'] = $body['note'] ?? ($db['overtimeRequests'][$i]['employeeNote'] ?? '');
+        } elseif ($action === 'hr-confirm') {
+            if (!$canHr) respond(403, ['error' => 'Chá»‰ HR Ä‘Æ°á»£c xÃ¡c nháº­n giá» tÄƒng ca tÃ­nh lÆ°Æ¡ng.']);
+            if (!in_array($statusNow, ['EMPLOYEE_CONFIRMED', 'DIRECTOR_APPROVED', 'APPROVED'], true)) respond(422, ['error' => 'ÄÆ¡n tÄƒng ca chÆ°a Ä‘á»§ bÆ°á»›c Ä‘á»ƒ HR xÃ¡c nháº­n tÃ­nh lÆ°Æ¡ng.']);
+            if ($statusNow === 'APPROVED' && (!((($request['managerApprovalStatus'] ?? '') === 'approved') || !empty($request['managerApprovedAt'])) || !((($request['directorApprovalStatus'] ?? '') === 'approved') || !empty($request['directorApprovedAt'])))) respond(422, ['error' => 'ÄÆ¡n tÄƒng ca APPROVED cÅ© thiáº¿u dáº¥u duyá»‡t trÆ°á»Ÿng phÃ²ng/BGÄ, cáº§n HR rÃ  soÃ¡t láº¡i trÆ°á»›c khi tÃ­nh lÆ°Æ¡ng.']);
+            $actualOvertimeHours = (float)($request['actualOvertimeHours'] ?? ($request['hours'] ?? 0));
+            $confirmedHours = min((float)($body['hrConfirmedHours'] ?? $actualOvertimeHours), $actualOvertimeHours);
+            if ($confirmedHours <= 0) respond(422, ['error' => 'Sá»‘ giá» HR xÃ¡c nháº­n pháº£i lá»›n hÆ¡n 0.']);
+            $db['overtimeRequests'][$i]['status'] = 'PAYROLL_READY';
+            $db['overtimeRequests'][$i]['employeeConsent'] = true;
+            $db['overtimeRequests'][$i]['hrConfirmationStatus'] = 'confirmed';
+            $db['overtimeRequests'][$i]['hrConfirmedAt'] = date(DATE_ATOM);
+            $db['overtimeRequests'][$i]['hrConfirmedHours'] = $confirmedHours;
+            $db['overtimeRequests'][$i]['payableOvertimeHours'] = $confirmedHours;
+            $db['overtimeRequests'][$i]['hrNote'] = $body['note'] ?? ($db['overtimeRequests'][$i]['hrNote'] ?? '');
+        } elseif ($action === 'payroll-lock') {
+            if (!$canHr) respond(403, ['error' => 'Chá»‰ HR Ä‘Æ°á»£c khÃ³a tÄƒng ca vÃ o ká»³ lÆ°Æ¡ng.']);
+            if ($statusNow !== 'PAYROLL_READY') respond(422, ['error' => 'Chá»‰ khÃ³a Ä‘Æ¡n Ä‘Ã£ sáºµn sÃ ng tÃ­nh lÆ°Æ¡ng.']);
+            $db['overtimeRequests'][$i]['status'] = 'PAYROLL_LOCKED';
+            $db['overtimeRequests'][$i]['payrollLockedAt'] = date(DATE_ATOM);
+        } else {
+            if (in_array($statusNow, ['MANAGER_APPROVED', 'PENDING_DIRECTOR'], true)) {
+                if (!$canDirector) respond(403, ['error' => 'Chá»‰ Ban GiÃ¡m Ä‘á»‘c Ä‘Æ°á»£c tá»« chá»‘i bÆ°á»›c nÃ y.']);
+                $db['overtimeRequests'][$i]['status'] = 'DIRECTOR_REJECTED';
+                $db['overtimeRequests'][$i]['directorApprovalStatus'] = 'rejected';
+            } elseif (in_array($statusNow, ['SUBMITTED', 'PENDING', 'PENDING_MANAGER'], true)) {
+                if (!($canManager || $canHr)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n tá»« chá»‘i Ä‘Æ¡n tÄƒng ca nÃ y.']);
+                $db['overtimeRequests'][$i]['status'] = 'MANAGER_REJECTED';
+                $db['overtimeRequests'][$i]['managerApprovalStatus'] = 'rejected';
+            } else {
+                respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n tá»« chá»‘i Ä‘Æ¡n tÄƒng ca nÃ y.']);
+            }
+            $db['overtimeRequests'][$i]['approverNote'] = $body['note'] ?? '';
+        }
+        write_state($pdo, $table, $db);
+        respond(200, $db['overtimeRequests'][$i]);
+    }
+
+    if ($method === 'PUT' && preg_match('#^/api/payroll/([^/]+)/(confirm|complain|approve|reject|resend|send-employee)$#', $path, $m)) {
+        $i = find_index($db['payrollRecords'], $m[1]);
+        if ($i < 0) respond(404, ['error' => 'KhÃ´ng tÃ¬m tháº¥y phiáº¿u lÆ°Æ¡ng.']);
+        $record = $db['payrollRecords'][$i];
+        if (in_array($m[2], ['confirm','complain'], true) && (($user['id'] ?? '') !== ($record['employeeId'] ?? ''))) respond(403, ['error' => 'Báº¡n chá»‰ Ä‘Æ°á»£c xá»­ lÃ½ phiáº¿u lÆ°Æ¡ng cá»§a chÃ­nh mÃ¬nh.']);
+        if (in_array($m[2], ['resend', 'send-employee'], true) && !is_hr($user)) respond(403, ['error' => 'Chá»‰ HR Ä‘Æ°á»£c gá»­i phiáº¿u lÆ°Æ¡ng cho nhÃ¢n viÃªn.']);
+        if (in_array($m[2], ['approve','reject'], true)) respond(403, ['error' => 'Ban giÃ¡m Ä‘á»‘c khÃ´ng xá»­ lÃ½ báº£ng lÆ°Æ¡ng trong phiÃªn báº£n nÃ y.']);
+        $map = ['confirm' => 'EMPLOYEE_CONFIRMED', 'complain' => 'EMPLOYEE_COMPLAINED', 'approve' => 'APPROVED', 'reject' => 'REJECTED', 'resend' => 'PENDING_EMPLOYEE', 'send-employee' => 'PENDING_EMPLOYEE'];
+        $db['payrollRecords'][$i]['status'] = $map[$m[2]];
+        $db['payrollRecords'][$i]['employeeNote'] = $body['note'] ?? ($db['payrollRecords'][$i]['employeeNote'] ?? '');
+        $db['payrollRecords'][$i]['directorNote'] = $body['note'] ?? ($db['payrollRecords'][$i]['directorNote'] ?? '');
+        if (in_array($m[2], ['send-employee', 'resend'], true)) {
+            $employee = employee_by_id($db, $db['payrollRecords'][$i]['employeeId'] ?? '') ?? [];
+            if (!isset($db['notifications']) || !is_array($db['notifications'])) $db['notifications'] = [];
+            array_unshift($db['notifications'], [
+                'id' => id_for('N'),
+                'title' => 'Phiáº¿u lÆ°Æ¡ng cáº§n kiá»ƒm tra',
+                'content' => 'Phiáº¿u lÆ°Æ¡ng thÃ¡ng ' . ($db['payrollRecords'][$i]['month'] ?? '') . ' Ä‘Ã£ Ä‘Æ°á»£c gá»­i Ä‘á»ƒ báº¡n kiá»ƒm tra.',
+                'channel' => 'In-app',
+                'audience' => $employee['code'] ?? '',
+                'employeeId' => $employee['id'] ?? ($db['payrollRecords'][$i]['employeeId'] ?? ''),
+                'employeeName' => $employee['fullName'] ?? '',
+                'createdAt' => date(DATE_ATOM),
+            ]);
+        }
+        write_state($pdo, $table, $db);
+        respond(200, $db['payrollRecords'][$i]);
+    }
+
+    if ($method === 'PUT' && preg_match('#^/api/alerts/([^/]+)/resolve$#', $path, $m)) {
+        if (!has_role($user, ['hr_admin','hr_staff','director'])) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n xá»­ lÃ½ cáº£nh bÃ¡o.']);
+        $i = find_index($db['urgentAlerts'], $m[1]);
+        if ($i < 0) respond(404, ['error' => 'KhÃ´ng tÃ¬m tháº¥y cáº£nh bÃ¡o.']);
+        $db['urgentAlerts'][$i]['status'] = 'RESOLVED';
+        write_state($pdo, $table, $db);
+        respond(200, $db['urgentAlerts'][$i]);
+    }
+
+    if ($method === 'PUT' && preg_match('#^/api/device-requests/([^/]+)/(approve|reject)$#', $path, $m)) {
+        if (!is_hr($user)) respond(403, ['error' => 'Chá»‰ HR Ä‘Æ°á»£c duyá»‡t thiáº¿t bá»‹ cháº¥m cÃ´ng.']);
+        $i = find_index($db['deviceRequests'], $m[1]);
+        if ($i < 0) respond(404, ['error' => 'KhÃ´ng tÃ¬m tháº¥y yÃªu cáº§u thiáº¿t bá»‹.']);
+        $db['deviceRequests'][$i]['status'] = $m[2] === 'approve' ? 'APPROVED' : 'REJECTED';
+        if ($m[2] === 'approve') {
+            $employeeId = $db['deviceRequests'][$i]['employeeId'] ?? '';
+            $ei = find_index($db['employees'], $employeeId);
+            if ($ei >= 0) {
+                $db['employees'][$ei]['deviceFingerprint'] = $db['deviceRequests'][$i]['fingerprint'] ?? ($db['deviceRequests'][$i]['deviceId'] ?? '');
+                $db['employees'][$ei]['deviceRegisteredAt'] = date(DATE_ATOM);
+            }
+        }
+        write_state($pdo, $table, $db);
+        respond(200, ['success' => true, 'request' => $db['deviceRequests'][$i]]);
+    }
+
+    if ($method === 'PUT' && preg_match('#^/api/employees/([^/]+)$#', $path, $m)) {
+        if (!is_hr($user)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n cáº­p nháº­t há»“ sÆ¡ nhÃ¢n viÃªn.']);
+        $i = find_index($db['employees'], $m[1]);
+        if ($i < 0) respond(404, ['error' => 'KhÃ´ng tÃ¬m tháº¥y nhÃ¢n viÃªn.']);
+        $before = $db['employees'][$i];
+        $db['employees'][$i] = array_merge($db['employees'][$i], $body, ['updatedAt' => date(DATE_ATOM)]);
+        add_audit_log($db, 'EMPLOYEE_PROFILE_UPDATED', 'employees', $m[1], $user, 'Updated employee profile.', ['changedFields' => array_keys($body), 'beforeCode' => $before['code'] ?? '']);
+        write_state($pdo, $table, $db);
+        respond(200, $db['employees'][$i]);
+    }
+
+    if ($method === 'PUT' && preg_match('#^/api/employees/([^/]+)/(password|status|role|salary|reset-device|contract)$#', $path, $m)) {
+        $id = $m[1]; $action = $m[2];
+        $i = find_index($db['employees'], $id);
+        if ($i < 0) respond(404, ['error' => 'KhÃ´ng tÃ¬m tháº¥y nhÃ¢n viÃªn.']);
+        if ($action === 'password') {
+            if (!is_hr($user)) respond(403, ['error' => 'Chá»‰ HR Ä‘Æ°á»£c Ä‘áº·t máº­t kháº©u nhÃ¢n viÃªn.']);
+            $password = (string)($body['password'] ?? '');
+            if (strlen($password) < 3) respond(422, ['error' => 'Máº­t kháº©u pháº£i cÃ³ Ã­t nháº¥t 3 kÃ½ tá»±.']);
+            $db['employees'][$i]['passwordHash'] = hash_password($password);
+            add_audit_log($db, 'EMPLOYEE_PASSWORD_RESET', 'employees', $id, $user, 'Reset employee login password.');
+            write_state($pdo, $table, $db);
+            respond(200, ['success' => true, 'employeeId' => $id, 'hasPassword' => true]);
+        }
+        if ($action === 'status') {
+            if (!is_hr($user)) respond(403, ['error' => 'Chá»‰ HR Ä‘Æ°á»£c Ä‘á»•i tráº¡ng thÃ¡i nhÃ¢n viÃªn.']);
+            $db['employees'][$i]['status'] = $body['status'] ?? $db['employees'][$i]['status'];
+            $db['employees'][$i]['statusReason'] = $body['reason'] ?? '';
+            write_state($pdo, $table, $db);
+            respond(200, $db['employees'][$i]);
+        }
+        if ($action === 'role') {
+            if (!is_hr($user)) respond(403, ['error' => 'Chá»‰ HR Ä‘Æ°á»£c Ä‘á»•i phÃ¢n quyá»n pháº§n má»m.']);
+            $db['employees'][$i]['systemRole'] = $body['systemRole'] ?? 'employee';
+            write_state($pdo, $table, $db);
+            respond(200, $db['employees'][$i]);
+        }
+        if ($action === 'reset-device') {
+            if (!is_hr($user)) respond(403, ['error' => 'Chá»‰ HR Ä‘Æ°á»£c reset thiáº¿t bá»‹ cháº¥m cÃ´ng.']);
+            unset($db['employees'][$i]['deviceFingerprint'], $db['employees'][$i]['deviceRegisteredAt']);
+            write_state($pdo, $table, $db);
+            respond(200, ['success' => true, 'employeeId' => $id]);
+        }
+        if ($action === 'salary') {
+            if (!is_hr($user)) respond(403, ['error' => 'Báº¡n khÃ´ng cÃ³ quyá»n Ä‘iá»u chá»‰nh lÆ°Æ¡ng.']);
+            $beforeSalary = [
+                'baseSalary' => $db['employees'][$i]['baseSalary'] ?? null,
+                'salaryGross' => $db['employees'][$i]['salaryGross'] ?? null,
+                'insuranceSalary' => $db['employees'][$i]['insuranceSalary'] ?? null,
+            ];
+            $db['employees'][$i] = array_merge($db['employees'][$i], $body);
+            $adjustment = add_item($db, 'salaryAdjustments', 'SA', ['employeeId' => $id] + $body);
+            add_audit_log($db, 'EMPLOYEE_SALARY_UPDATED', 'employees', $id, $user, 'Updated employee salary/payroll configuration.', ['before' => $beforeSalary, 'changedFields' => array_keys($body), 'salaryAdjustmentId' => $adjustment['id'] ?? '']);
+            write_state($pdo, $table, $db);
+            respond(200, $adjustment);
+        }
+        if ($action === 'contract') {
+            if (!is_hr($user)) respond(403, ['error' => 'Chá»‰ HR Ä‘Æ°á»£c táº¡o há»£p Ä‘á»“ng cho nhÃ¢n viÃªn.']);
+            $emp = $db['employees'][$i];
+            $contract = add_item($db, 'employeeContracts', 'CT', [
+                'employeeId' => $id,
+                'contractNo' => 'HDLD-' . ($emp['code'] ?? $id) . '-' . date('Y'),
+                'title' => 'Há»£p Ä‘á»“ng lao Ä‘á»™ng - ' . ($emp['fullName'] ?? ''),
+                'contractType' => normalize_contract_type_value((string)($emp['contractType'] ?? '12m')),
+                'startDate' => $emp['contractStartDate'] ?? ($emp['startDate'] ?? ''),
+                'endDate' => normalize_contract_type_value((string)($emp['contractType'] ?? '12m')) === 'indefinite_labor_contract' ? '' : ($emp['contractEndDate'] ?? ($emp['probationEndDate'] ?? '')),
+                'contractEndDate' => $emp['contractEndDate'] ?? '',
+                'renewalCount' => 0,
+                'previousContractId' => null,
+                'nextContractId' => null,
+                'isLatest' => true,
+                'isExceptionMultipleFixedTermAllowed' => false,
+                'renewalDecisionStatus' => 'not_started',
+                'status' => 'active',
+                'sentAt' => date(DATE_ATOM),
+                'updatedAt' => date(DATE_ATOM),
+                'contentHtml' => '<p>Há»£p Ä‘á»“ng lao Ä‘á»™ng Ä‘Ã£ Ä‘Æ°á»£c cáº¥p vÃ o tÃ i khoáº£n nhÃ¢n viÃªn.</p>',
+            ]);
+            write_state($pdo, $table, $db);
+            respond(200, $contract);
+        }
+    }
+
+    if ($method === 'PUT' && preg_match('#^/api/employees/([^/]+)/contract-scan$#', $path)) {
+        respond(410, ['error' => 'Upload file local Ä‘Ã£ táº¯t theo phÆ°Æ¡ng Ã¡n triá»ƒn khai PHP hosting.']);
+    }
+
+    if ($method === 'GET' && preg_match('#^/api/contracts/([^/]+)/scan$#', $path)) {
+        respond(404, ['error' => 'KhÃ´ng cÃ²n phá»¥c vá»¥ file scan local trÃªn báº£n PHP hosting.']);
+    }
+
+    respond(404, ['error' => 'API PHP chÆ°a há»— trá»£ endpoint nÃ y.', 'path' => $path]);
+} catch (Throwable $e) {
+    respond(500, ['error' => $e->getMessage()]);
+}

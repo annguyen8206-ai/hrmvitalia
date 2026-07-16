@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Đăng nhập - HRM</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="icon" href="/favicon.ico?v=20260611-header-logo-icon-fix" sizes="any" />
+    <link rel="icon" type="image/png" href="/favicon-32.png?v=20260611-header-logo-icon-fix" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20260611-header-logo-icon-fix" />
+    <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/login.css?v=20260618-vitalia-light-contrast-v3" />
+  </head>
+  <body>
+    <div class="login-container">
+      <div class="brand">
+        <img src="/vitalia_logo_chu-den.png" alt="Vitalia" />
+        <h1>Đăng nhập hệ thống</h1>
+        <p>Dùng tài khoản admin HR hoặc mã nhân viên được cấp mật khẩu.</p>
+      </div>
+
+      <div id="errorMsg" class="error-msg" hidden></div>
+
+      <form id="loginForm">
+        <div class="form-group">
+          <label for="code">Tài khoản / Mã nhân viên</label>
+          <input type="text" id="code" placeholder="admin hoặc mã nhân viên" required autofocus />
+        </div>
+        <div class="form-group">
+          <label for="password">Mật khẩu</label>
+          <input type="password" id="password" placeholder="••••••••" required />
+        </div>
+        <div class="form-group" id="confirmPasswordGroup" hidden>
+          <label for="confirmPassword">Nhập lại mật khẩu</label>
+          <input type="password" id="confirmPassword" placeholder="••••••••" />
+        </div>
+        <button type="submit" class="login-btn">Đăng nhập</button>
+      </form>
+    </div>
+
+    <script src="/login.js?v=20260623"></script>
+  </body>
+</html>

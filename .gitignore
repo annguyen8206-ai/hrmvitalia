@@ -1,0 +1,8 @@
+.env
+node_modules/
+npm-debug.log*
+server*.log
+verify-server.out.log
+.tmp-*/
+uploads/
+public/api/config.php

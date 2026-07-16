@@ -1,0 +1,25 @@
+name: Deploy HRM Project
+
+on:
+  push:
+    branches:
+      - main # Nếu nhánh chính của bạn tên là 'master', hãy đổi 'main' thành 'master'
+
+jobs:
+  web-deploy:
+    name: Deploying HRM
+    runs-on: ubuntu-latest
+    steps:
+    - name: 🚚 Get latest code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    
+    - name: 📂 Sync files to Hosting
+      uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+      with:
+        server: ${{ secrets.FTP_SERVER }}
+        username: ${{ secrets.FTP_USERNAME }}
+        password: ${{ secrets.FTP_PASSWORD }}
+        port: 21 # Đổi thành 22 nếu hosting của bạn bắt buộc dùng SFTP bảo mật
+        server-dir: ./public_html/ # Đổi lại đường dẫn thư mục chứa web trên hosting của bạn

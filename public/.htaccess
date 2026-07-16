@@ -1,0 +1,19 @@
+DirectoryIndex index.html
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /
+
+  RewriteCond %{REQUEST_FILENAME} -f [OR]
+  RewriteCond %{REQUEST_FILENAME} -d
+  RewriteRule ^ - [L]
+
+  RewriteRule ^hrm/?$ /api/index.php?path=/api [L,QSA]
+  RewriteRule ^hrm/(.*)$ /api/index.php?path=/api/$1 [L,QSA]
+  RewriteRule ^api/?$ /api/index.php?path=/api [L,QSA]
+  RewriteRule ^api/(.*)$ /api/index.php?path=/api/$1 [L,QSA]
+
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule ^$ /index.html [L]
+</IfModule>

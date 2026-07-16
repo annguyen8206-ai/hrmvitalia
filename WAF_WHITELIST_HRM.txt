@@ -1,0 +1,75 @@
+WHITELIST CHO HRM - hrm.vitaliahmd.com
+
+Muc tieu:
+- Khong de OnePanel WAF chan app HRM.
+- Chi whitelist rieng subdomain hrm.vitaliahmd.com, khong tat WAF cho domain vitaliahmd.com neu khong can.
+
+DOMAIN / HOST CAN WHITELIST:
+hrm.vitaliahmd.com
+
+PATH CAN WHITELIST:
+/
+/index.html
+/login.html
+/wifi-checkin.html
+/styles.css
+/login.css
+/wifi.css
+/app.js
+/login.js
+/wifi.js
+/favicon.ico
+/favicon-32.png
+/apple-touch-icon.png
+/header-logo-icon.png
+/uploads/attendance/*
+
+API PATH CAN WHITELIST:
+/hrm/*
+/api/*
+/api/index.php
+
+METHOD CAN CHO PHEP:
+GET
+POST
+PUT
+OPTIONS
+
+HEADER CAN CHO PHEP:
+Authorization
+Content-Type
+X-Cron-Token
+X-Contract-Cron-Token
+
+QUERY PARAMETER CAN CHO PHEP NEU VAN DUNG URL CU:
+path
+month
+year
+days
+
+NEU ONEPANEL CHI CO O NHAP URL/PATH:
+Nhap cac dong nay:
+/hrm/*
+/api/*
+/*.html
+/*.js
+/*.css
+/*.png
+/*.ico
+
+NEU ONEPANEL CO MUC "Disable WAF/ModSecurity for path":
+Tat rieng cho:
+/hrm/*
+/api/*
+
+LENH TEST SAU KHI WHITELIST:
+https://hrm.vitaliahmd.com/login.html
+https://hrm.vitaliahmd.com/hrm/health
+
+CRON SAU KHI WHITELIST:
+curl -s -X POST -H "X-Cron-Token: dbb507f660494f1bf4c6191761b2e8273403100fcd06666fa8550479783abd59" "https://hrm.vitaliahmd.com/hrm/contracts/check-expiry"
+
+GHI CHU AN TOAN:
+- Neu co lua chon, chi whitelist host hrm.vitaliahmd.com.
+- Khong whitelist toan bo vitaliahmd.com neu website chinh dang dung Firebase/hosting khac.
+- Khong cong khai cron token.

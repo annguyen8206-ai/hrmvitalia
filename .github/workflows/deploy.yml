@@ -3,7 +3,7 @@ name: Deploy HRM Project
 on:
   push:
     branches:
-      - main # Nếu nhánh chính của bạn tên là 'master', hãy đổi 'main' thành 'master'
+      - main 
 
 jobs:
   web-deploy:
@@ -16,10 +16,18 @@ jobs:
         fetch-depth: 0
     
     - name: 📂 Sync files to Hosting
-      uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+      uses: SamKirkland/FTP-Deploy-Action@v4.4.0
       with:
         server: ${{ secrets.FTP_SERVER }}
         username: ${{ secrets.FTP_USERNAME }}
         password: ${{ secrets.FTP_PASSWORD }}
-        port: 21 # Đổi thành 22 nếu hosting của bạn bắt buộc dùng SFTP bảo mật
-        server-dir: ./public_html/ # Đổi lại đường dẫn thư mục chứa web trên hosting của bạn
+        port: 21 
+        # Đường dẫn đã được sửa chính xác theo cấu trúc DirectAdmin của bạn
+        server-dir: ./domains/://vitaliahmd.com
+        # Loại bỏ các file rác của Node.js để tránh làm nặng hosting
+        exclude: |
+          **/.git*
+          **/.git*/**
+          **/node_modules/**
+          **/package-lock.json
+          README.md

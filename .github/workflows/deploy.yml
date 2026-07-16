@@ -23,7 +23,7 @@ jobs:
         password: ${{ secrets.FTP_PASSWORD }}
         port: 21 
         # Đường dẫn đã được sửa chính xác theo cấu trúc DirectAdmin của bạn
-        server-dir: ./domains/://vitaliahmd.com
+        server-dir: ./
         # Loại bỏ các file rác của Node.js để tránh làm nặng hosting
         exclude: |
           **/.git*

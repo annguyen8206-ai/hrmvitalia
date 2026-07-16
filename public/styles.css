@@ -5079,7 +5079,7 @@ body[data-role="director"] #nightShiftTable td.actions {
 }
 
 /* Light theme overrides for nightShift table */
-@media (prefers-color-scheme: light), html.light {
+@media (prefers-color-scheme: light) {
   #nightShiftTable tr,
   #nightShiftTable tbody tr {
     background: #ffffff !important;
@@ -5120,6 +5120,7 @@ body[data-role="director"] #nightShiftTable td.actions {
     color: #6b7c8f !important;
   }
 }
+
 
 #overtimeTable td.actions {
   min-width: 0;

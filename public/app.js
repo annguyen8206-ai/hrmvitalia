@@ -1604,8 +1604,8 @@ function renderNightShift() {
   tbody.innerHTML = rows.map((item) => {
     const hours = item.hours || item.totalHours || "";
     const actions = nightShiftActions(item);
-    return `<tr>
-      <td><strong>${item.employeeName || ""}</strong><br><span>${item.departmentName || ""}</span></td>
+    return `<tr style="background: rgba(20, 22, 42, 0.92); color: #ffffff;">
+      <td><strong style="color: #ffffff;">${item.employeeName || ""}</strong><br><span style="color: rgba(255, 255, 255, 0.7);">${item.departmentName || ""}</span></td>
       <td>${formatDate(item.date)}</td>
       <td>${item.startTime || ""} – ${item.endTime || ""}</td>
       <td>${hours ? hours + " giờ" : ""}</td>

@@ -3757,7 +3757,7 @@ function canManageEmployee(targetEmployeeId) {
   if (role === "manager" || role === "deputy_manager") {
     const actor = (state.data?.employees || []).find(e => e.id === state.actorId);
     if (!actor) return false;
-    const depts = [actor.departmentId, ...(actor.concurrentDepartments || [])].filter(Boolean);
+    const depts = [actor.departmentId, ...(Array.isArray(actor.secondaryDepartmentIds) ? actor.secondaryDepartmentIds : [])].filter(Boolean);
     const target = (state.data?.employees || []).find(e => e.id === targetEmployeeId);
     if (!target) return false;
     

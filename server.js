@@ -2788,7 +2788,7 @@ async function handleApi(req, res) {
       const { evaluationId, scores } = body;
       const evaluation = db.performanceEvaluations.find(e => e.id === evaluationId);
       if (!evaluation) return send(res, 404, { error: "Không tìm thấy phiếu đánh giá." });
-      if (!hasRole(tokenUser, ["hr_admin", "hr_staff", "manager", "director"])) return send(res, 403, { error: "Bạn không có quyền đánh giá." });
+      if (!hasRole(tokenUser, ["hr_admin", "hr_staff", "manager", "deputy_manager", "director"])) return send(res, 403, { error: "Bạn không có quyền đánh giá." });
       
       let totalWeight = 0;
       let managerScoreTotal = 0;

@@ -604,6 +604,30 @@
               <div><h2 id="overtimeTableTitle" style="display:inline;margin-right:16px">Duyệt tăng ca</h2><span id="overtimeTableScope">Admin HR / Quản lý</span></div>
               <input class="search" id="overtimeSearch" placeholder="Tìm kiếm đơn tăng ca..." style="margin-left:auto" />
             </div>
+            <div class="overtime-filters" id="overtimeFilters" style="display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px 0;align-items:center">
+              <select class="search" id="overtimeFilterDept" style="max-width:220px" title="Lọc phòng ban"></select>
+              <select class="search" id="overtimeFilterType" style="max-width:170px" title="Lọc loại ngày">
+                <option value="">Tất cả loại ngày</option>
+                <option value="weekday">Ngày làm việc</option>
+                <option value="weeklyDayOff">Nghỉ hằng tuần</option>
+                <option value="publicHoliday">Lễ/Tết</option>
+                <option value="paidLeaveDay">Nghỉ có lương</option>
+              </select>
+              <input type="date" class="search" id="overtimeFilterFrom" style="max-width:150px" title="Từ ngày" />
+              <input type="date" class="search" id="overtimeFilterTo" style="max-width:150px" title="Đến ngày" />
+              <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;user-select:none">
+                <input type="checkbox" id="overtimeGroupByEmp" /> Gộp theo NV
+              </label>
+              <button type="button" class="ghost" id="overtimeFilterReset" title="Xóa bộ lọc">Xóa lọc</button>
+            </div>
+            <div class="overtime-bulk-bar" id="overtimeBulkBar" style="display:none;gap:8px;padding:10px 14px 0;align-items:center;flex-wrap:wrap">
+              <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+                <input type="checkbox" id="overtimeSelectAll" /> Chọn tất cả trang
+              </label>
+              <span id="overtimeSelectedCount" style="font-size:13px;color:var(--muted)">Đã chọn: 0</span>
+              <button type="button" class="ghost" id="overtimeBulkApproveBtn" disabled>Duyệt đã chọn</button>
+              <button type="button" class="danger" id="overtimeBulkRejectBtn" disabled>Từ chối đã chọn</button>
+            </div>
             <div class="table-wrap"><table id="overtimeTable"></table></div>
             <div class="table-pager" id="overtimePager"></div>
           </section>

@@ -3,19 +3,19 @@
   --muted: #64748b;
   --line: #e2e8f0;
   --panel: #ffffff;
-  --canvas: #f0fdfa;
-  --nav: #011627;
-  --nav-soft: #023047;
-  --blue: #0a9396;
-  --green: #2ec4b6;
+  --canvas: #f4fbfb;
+  --nav: #10233f;
+  --nav-soft: #1498ad;
+  --blue: #1498ad;
+  --green: #22c7a9;
   --red: #d92d20;
-  --amber: #b7791f;
-  --violet: #00b4d8;
+  --amber: #f59e0b;
+  --violet: #8b5cf6;
   --radius: 12px;
   --radius-lg: 24px;
-  --shadow-sm: 0 2px 8px rgba(10, 147, 150, 0.10);
-  --shadow: 0 8px 32px rgba(10, 147, 150, 0.15);
-  --shadow-lg: 0 24px 64px rgba(2, 48, 71, 0.20);
+  --shadow-sm: 0 2px 8px rgba(20, 152, 173, 0.12);
+  --shadow: 0 8px 32px rgba(20, 152, 173, 0.18);
+  --shadow-lg: 0 24px 64px rgba(16, 35, 63, 0.22);
 }
 
 * {
@@ -33,9 +33,7 @@ body {
   display: grid;
   grid-template-columns: 264px 1fr;
   color: var(--ink);
-  background:
-    radial-gradient(circle at top right, rgba(46, 196, 182, 0.14), transparent 34%),
-    linear-gradient(180deg, #f8fffd 0%, var(--canvas) 100%);
+  background: var(--canvas, #f5f7fa);
   font-family: "Quicksand", Arial, sans-serif;
 }
 
@@ -65,32 +63,12 @@ textarea {
   height: 100vh;
   padding: 24px 18px;
   overflow: hidden;
-  background:
-    radial-gradient(circle at 18% 10%, rgba(255, 255, 255, 0.74), rgba(255, 255, 255, 0) 28%),
-    linear-gradient(160deg, #ecfffb 0%, #c8f6ef 42%, #8fe2d8 100%);
+  background: #ecfffb;
   color: var(--nav-soft);
-  box-shadow: inset -1px 0 0 rgba(0, 98, 92, 0.14);
+  border-right: 1px solid rgba(0, 98, 92, 0.14);
 }
 
-.sidebar::before {
-  content: "";
-  position: absolute;
-  inset: -35%;
-  background: linear-gradient(115deg, transparent 36%, rgba(255, 255, 255, 0.34) 50%, transparent 64%);
-  animation: vitaliaSidebarFlow 9s ease-in-out infinite;
-  pointer-events: none;
-}
-
-@keyframes vitaliaSidebarFlow {
-  0%,
-  100% {
-    transform: translateX(-18%) rotate(8deg);
-  }
-
-  50% {
-    transform: translateX(18%) rotate(8deg);
-  }
-}
+.sidebar::before { display: none; }
 
 .brand {
   position: relative;
@@ -244,7 +222,7 @@ h2 {
   color: var(--muted);
   white-space: nowrap;
   background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(12px);
+  backdrop-filter: none;
 }
 
 .dot {
@@ -991,7 +969,7 @@ body[data-role="employee"] #attendance .grid.form-table {
   top: 0;
   z-index: 2;
   background: rgba(255, 255, 255, 0.96);
-  backdrop-filter: blur(10px);
+  backdrop-filter: none;
 }
 
 .form-section-title {
@@ -3331,44 +3309,13 @@ body[data-role="director"] #leaveTable tr:has(td.actions:empty) td.actions {
 
 body {
   grid-template-columns: 252px minmax(0, 1fr);
-  background:
-    radial-gradient(circle at 18% 10%, rgba(0, 229, 160, 0.20), transparent 28%),
-    radial-gradient(circle at 82% 8%, rgba(0, 212, 255, 0.24), transparent 31%),
-    radial-gradient(circle at 70% 58%, rgba(167, 139, 250, 0.18), transparent 34%),
-    radial-gradient(circle at 8% 78%, rgba(255, 107, 157, 0.10), transparent 30%),
-    linear-gradient(145deg, #070a15 0%, #0b1330 43%, #061c25 100%);
+  background: #f5f7fa;
   color: var(--ink);
 }
 
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.030) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.030) 1px, transparent 1px),
-    radial-gradient(circle at 24% 24%, rgba(0, 212, 255, 0.14), transparent 18%),
-    radial-gradient(circle at 80% 18%, rgba(0, 229, 160, 0.12), transparent 16%),
-    radial-gradient(circle at 68% 82%, rgba(167, 139, 250, 0.13), transparent 18%);
-  background-size: 42px 42px;
-  mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.86), transparent 86%);
-  animation: neonGridDrift 18s ease-in-out infinite alternate;
-}
+body::before { display: none; }
 
-body::after {
-  content: "";
-  position: fixed;
-  inset: -20%;
-  pointer-events: none;
-  z-index: 0;
-  background:
-    conic-gradient(from 140deg at 50% 50%, transparent 0deg, rgba(0, 212, 255, 0.08) 72deg, transparent 130deg, rgba(0, 229, 160, 0.07) 210deg, transparent 300deg),
-    radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.045), transparent 46%);
-  filter: blur(28px);
-  opacity: 0.7;
-  animation: neonAurora 22s ease-in-out infinite alternate;
-}
+body::after { display: none; }
 
 .sidebar,
 .shell {
@@ -3376,15 +3323,6 @@ body::after {
   z-index: 1;
 }
 
-@keyframes neonGridDrift {
-  from { background-position: 0 0, 0 0, 0 0, 0 0, 0 0; opacity: 0.78; }
-  to { background-position: 24px 18px, 24px 18px, 38px -22px, -28px 18px, 18px 34px; opacity: 1; }
-}
-
-@keyframes neonAurora {
-  from { transform: translate3d(-1.5%, -1%, 0) rotate(0deg) scale(1); }
-  to { transform: translate3d(1.5%, 1%, 0) rotate(8deg) scale(1.04); }
-}
 
 .sidebar {
   position: sticky;
@@ -3492,7 +3430,7 @@ body::after {
   padding: 18px 24px;
   border-bottom: 1px solid var(--line);
   background: rgba(9, 13, 27, 0.78);
-  backdrop-filter: blur(18px);
+  backdrop-filter: none;
 }
 
 .eyebrow {
@@ -3553,7 +3491,7 @@ label {
 .detail-kv,
 .detail-section,
 .payroll-action-card {
-  backdrop-filter: blur(14px);
+  backdrop-filter: none;
 }
 
 .panel {
@@ -3656,7 +3594,7 @@ label {
     linear-gradient(180deg, rgba(255, 255, 255, 0.052), rgba(255, 255, 255, 0.018)),
     var(--panel);
   box-shadow: var(--shadow-sm);
-  backdrop-filter: blur(14px);
+  backdrop-filter: none;
 }
 
 .org-board {
@@ -3907,7 +3845,7 @@ body[data-role="manager"] #leaveTable td[data-label="Lý do / phản hồi"],
 
 .modal {
   background: rgba(2, 6, 18, 0.72);
-  backdrop-filter: blur(6px);
+  backdrop-filter: none;
 }
 
 .modal-card {
@@ -4077,7 +4015,7 @@ body[data-role="manager"] #leaveTable td[data-label="Lý do / phản hồi"],
     border-width: 1px 0 0;
     background: rgba(8, 8, 22, 0.92);
     box-shadow: 0 -18px 38px rgba(0, 0, 0, 0.42);
-    backdrop-filter: blur(18px);
+    backdrop-filter: none;
   }
 
   .brand {
@@ -4158,7 +4096,7 @@ body[data-role="manager"] #leaveTable td[data-label="Lý do / phản hồi"],
     padding: 11px 12px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
     background: rgba(8, 8, 22, 0.82);
-    backdrop-filter: blur(18px);
+    backdrop-filter: none;
     transform: translateX(-50%);
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -4812,7 +4750,7 @@ body[data-role="manager"] #leaveTable td[data-label="Lý do / phản hồi"],
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: rgba(20, 22, 42, 0.92);
+  background: var(--card-bg, #ffffff);
 }
 
 #overtimeTable td {
@@ -4876,7 +4814,7 @@ body[data-role="manager"] #leaveTable td[data-label="Lý do / phản hồi"],
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: rgba(20, 22, 42, 0.92);
+  background: var(--card-bg, #ffffff);
 }
 
 #nightShiftTable td {
@@ -6843,3 +6781,41 @@ select option:checked {
 
 
 
+
+/* ===== PERFORMANCE OVERRIDES - tắt hiệu ứng nặng ===== */
+*, *::before, *::after {
+  animation: none !important;
+  transition: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+body::before, body::after,
+.sidebar::before, .sidebar::after,
+.shell::before, .shell::after {
+  display: none !important;
+}
+/* Đơn giản hoá shadow toàn cục */
+.panel, .modal, .card, .employee-card, .payroll-detail-card {
+  box-shadow: 0 1px 3px rgba(0,0,0,.08) !important;
+}
+/* Tắt filter blur/drop-shadow */
+* {
+  filter: none !important;
+}
+
+/* ===== Today Attendance Card ===== */
+.today-attendance-card { padding: 16px; border-radius: 12px; }
+.today-attendance-body { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+.today-attendance-slot { padding: 12px; border: 1px solid var(--line, #e2e8f0); border-radius: 10px; background: #fbfffd; }
+.today-attendance-slot .slot-title { font-size: 13px; color: var(--muted, #637083); display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.today-attendance-slot .slot-icon { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; border-radius: 50%; font-size: 14px; }
+.today-attendance-slot .slot-icon[data-status="done"] { background: #10b981; color: #fff; }
+.today-attendance-slot .slot-icon[data-status="empty"] { background: #e2e8f0; color: #94a3b8; }
+.today-attendance-slot .slot-time { font-size: 26px; font-weight: 700; color: var(--ink, #21324a); line-height: 1.1; }
+.today-attendance-slot .slot-meta { font-size: 12px; color: var(--muted, #637083); margin-top: 4px; line-height: 1.4; }
+.today-attendance-footer { display: flex; justify-content: space-between; align-items: center; padding-top: 8px; border-top: 1px solid var(--line, #e2e8f0); }
+.today-attendance-footer span { font-size: 13px; color: var(--muted, #637083); }
+.today-attendance-footer span.done { color: #10b981; font-weight: 600; }
+@media (max-width: 640px) {
+  .today-attendance-body { grid-template-columns: 1fr; }
+}

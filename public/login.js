@@ -1,4 +1,14 @@
-const usePhpApi = !["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
+const usePhpApi = false;
+
+function normalizeCode(raw) {
+  // Trim whitespace (mobile keyboards sometimes add spaces)
+  let code = (raw || "").trim();
+  // Mobile autocapitalize may produce "Vit0003" – normalize VIT... codes to uppercase
+  if (/^vit\d/i.test(code)) {
+    code = code.toUpperCase();
+  }
+  return code;
+}
 
 function apiEndpoint(path) {
   if (usePhpApi && path.startsWith("/api/")) return phpFallbackEndpoint(path);
@@ -70,10 +80,11 @@ async function refreshFirstPasswordButton() {
     return;
   }
 
-  // Tự động viết hoa nếu bắt đầu bằng vit để tránh lỗi case-sensitive trên mobile
-  if (code.toLowerCase().startsWith("vit")) {
-    code = code.toUpperCase();
-  }
+  // Chuẩn hóa mã nhân viên: loại bỏ khoảng trắng và xử lý viết hoa
+  code = normalizeCode(code);
+  // Cập nhật lại giá trị trong ô input để user thấy code đã được chuẩn hóa
+  const codeInput = document.getElementById("code");
+  if (codeInput && codeInput.value.trim() !== code) codeInput.value = code;
 
   try {
     const { res, data } = await postJson("/api/employees/activation-status", { code });
@@ -103,11 +114,8 @@ refreshFirstPasswordButton();
 
 document.getElementById("loginForm").addEventListener("submit", async (event) => {
   event.preventDefault();
-  let code = document.getElementById("code").value.trim();
-  if (code.toLowerCase().startsWith("vit")) {
-    code = code.toUpperCase();
-  }
-  
+  let code = normalizeCode(document.getElementById("code").value);
+
   const password = document.getElementById("password").value;
   const confirmInput = document.getElementById("confirmPassword");
   const errorMsg = document.getElementById("errorMsg");

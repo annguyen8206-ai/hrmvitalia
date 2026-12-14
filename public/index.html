@@ -6,59 +6,39 @@
     <title>HRM - Quản lý nhân sự</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="icon" href="/favicon.ico?v=20260611-header-logo-icon-fix" sizes="any" />
-    <link rel="icon" type="image/png" href="/favicon-32.png?v=20260611-header-logo-icon-fix" sizes="32x32" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20260611-header-logo-icon-fix" />
+    <link rel="icon" href="/favicon.ico?v=20261207-vitalia" sizes="any" />
+    <link rel="icon" type="image/png" href="/favicon-32.png?v=20261207-vitalia" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261207-vitalia" />
     <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/styles.css?v=20260716-fix-nightshift-css" />
     <style>
-      /* Chat Widget - Critical CSS */
-      #chatWidget{position:fixed!important;bottom:20px!important;right:20px!important;z-index:99999!important;font-family:inherit;}
-      #chatToggleBtn{background-color:var(--primary,#0ea5e9);color:#fff;border:none;border-radius:50%;width:56px;height:56px;display:flex!important;align-items:center;justify-content:center;box-shadow:0 4px 16px rgba(0,0,0,.2);cursor:pointer;position:relative;transition:transform .2s;}
-      #chatToggleBtn:hover{transform:scale(1.08);}
-      #chatUnreadBadge{position:absolute;top:0;right:0;background:#ef4444;color:#fff;font-size:11px;font-weight:700;padding:2px 6px;border-radius:10px;border:2px solid #fff;min-width:18px;text-align:center;}
-      #chatWindow{position:absolute!important;bottom:70px!important;right:0!important;width:320px;height:450px;background:var(--card-bg,#fff);border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.18);flex-direction:column;overflow:hidden;border:1px solid var(--border,#e2e8f0);}
-      #chatWindow.chat-open{display:flex!important;}
-      .chat-header{background:var(--primary,#0ea5e9);color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;font-weight:600;flex-shrink:0;}
-      #chatCloseBtn{background:none;border:none;color:#fff;font-size:22px;cursor:pointer;padding:0;line-height:1;}
-      #chatAdminList{flex:1;overflow-y:auto;}
-      .chat-list-title{padding:12px 16px;font-size:12px;color:var(--text-muted,#64748b);font-weight:700;text-transform:uppercase;}
-      #chatUserList{list-style:none;padding:0;margin:0;}
-      #chatUserList li{padding:12px 16px;border-bottom:1px solid var(--border,#e2e8f0);cursor:pointer;display:flex;justify-content:space-between;align-items:center;transition:background .15s;}
-      #chatUserList li:hover{background:var(--bg,#f8fafc);}
-      #chatThread{display:flex;flex-direction:column;flex:1;min-height:0;}
-      #chatThreadHeader{padding:8px 12px;background:var(--bg,#f8fafc);border-bottom:1px solid var(--border,#e2e8f0);display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;flex-shrink:0;}
-      #chatBackBtn{background:none;border:none;color:var(--primary,#0ea5e9);cursor:pointer;padding:4px;font-size:14px;}
-      #chatMessages{flex:1;padding:12px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;background:var(--bg,#f8fafc);min-height:0;}
-      .chat-message{max-width:85%;padding:8px 12px;border-radius:12px;font-size:14px;line-height:1.4;word-wrap:break-word;}
-      .chat-message.me{align-self:flex-end;background:var(--primary,#0ea5e9);color:#fff;border-bottom-right-radius:4px;}
-      .chat-message.them{align-self:flex-start;background:#fff;color:var(--text,#1e293b);border:1px solid var(--border,#e2e8f0);border-bottom-left-radius:4px;}
-      .chat-time{font-size:10px;opacity:.65;margin-top:3px;text-align:right;}
-      #chatForm{display:flex;padding:10px;border-top:1px solid var(--border,#e2e8f0);background:var(--card-bg,#fff);gap:8px;flex-shrink:0;}
-      #chatInput{flex:1;border:1px solid var(--border,#e2e8f0);border-radius:20px;padding:8px 14px;outline:none;background:var(--bg,#f8fafc);color:var(--text,#1e293b);font-size:14px;}
-      #chatForm button[type=submit]{background:var(--primary,#0ea5e9);color:#fff;border:none;border-radius:50%;width:36px;height:36px;min-width:36px;display:flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;}
-      /* Mobile responsive — bottom sheet style */
-      @media (max-width: 600px) {
-        #chatWidget{bottom:calc(98px + env(safe-area-inset-bottom,0px))!important;right:16px!important;}
-        #chatWindow{
-          position:fixed!important;
-          bottom:calc(82px + env(safe-area-inset-bottom,0px))!important;
-          right:0!important;
-          left:0!important;
-          width:100%!important;
-          height:min(75vh, calc(100vh - 96px - env(safe-area-inset-bottom,0px)))!important;
-          max-height:calc(100vh - 82px - env(safe-area-inset-bottom,0px))!important;
-          border-radius:16px 16px 0 0!important;
-          border-left:none!important;
-          border-right:none!important;
-          border-bottom:none!important;
-        }
-        #chatToggleBtn{width:48px;height:48px;}
-        #chatInput{font-size:16px!important;} /* Ngăn iOS zoom */
-        #chatForm{padding-bottom:calc(10px + env(safe-area-inset-bottom,0px));}
-        #chatUserList li{padding:14px 16px;}
-      }
-
+      .rte-wrap{border:1px solid var(--border,#e2e8f0);border-radius:8px;overflow:hidden;background:var(--card-bg,#fff);}
+      .rte-toolbar{display:flex;flex-wrap:wrap;gap:2px;padding:6px 8px;background:var(--bg,#f8fafc);border-bottom:1px solid var(--border,#e2e8f0);align-items:center;}
+      .rte-toolbar button,.rte-toolbar select{background:var(--card-bg,#fff);border:1px solid var(--border,#e2e8f0);border-radius:4px;padding:4px 8px;cursor:pointer;font-size:13px;color:var(--text,#1e293b);line-height:1.4;}
+      .rte-toolbar button:hover{background:var(--primary,#0ea5e9);color:#fff;}
+      .rte-toolbar select{padding:3px 6px;}
+      .rte-editor{min-height:200px;max-height:500px;overflow-y:auto;padding:12px 16px;font-size:14px;line-height:1.7;color:var(--text,#1e293b);outline:none;}
+      .rte-editor:empty::before{content:"Nhập nội dung thông báo...";color:var(--text-muted,#94a3b8);}
+      .rte-editor table{border-collapse:collapse;width:100%;margin:8px 0;}
+      .rte-editor th,.rte-editor td{border:1px solid var(--border,#e2e8f0);padding:6px 10px;text-align:left;}
+      .rte-editor th{background:var(--bg,#f8fafc);font-weight:600;}
+      .rte-editor blockquote{border-left:3px solid var(--primary,#0ea5e9);padding-left:12px;margin:8px 0;color:var(--text-muted,#64748b);}
+      .rte-source{width:100%;min-height:200px;max-height:500px;padding:12px 16px;font-family:monospace;font-size:13px;border:none;outline:none;resize:vertical;box-sizing:border-box;background:var(--card-bg,#fff);color:var(--text,#1e293b);}
+      .rte-hint{padding:6px 12px;font-size:12px;color:var(--text-muted,#94a3b8);border-top:1px solid var(--border,#e2e8f0);}
+      .ss-wrap{position:relative;}
+      .ss-display{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border:1px solid var(--border,#e2e8f0);border-radius:6px;cursor:pointer;background:var(--card-bg,#fff);font-size:14px;min-height:38px;color:var(--text,#1e293b);}
+      .ss-display:hover{border-color:var(--primary,#0ea5e9);}
+      .ss-display::after{content:"▾";font-size:12px;color:var(--text-muted,#94a3b8);margin-left:8px;}
+      .ss-dropdown{display:none;position:absolute;top:100%;left:0;right:0;z-index:9999;background:var(--card-bg,#fff);border:1px solid var(--border,#e2e8f0);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);margin-top:4px;max-height:320px;overflow:hidden;flex-direction:column;}
+      .ss-dropdown.open{display:flex;}
+      .ss-search{padding:8px 12px;border-bottom:1px solid var(--border,#e2e8f0);}
+      .ss-search input{width:100%;padding:6px 10px;border:1px solid var(--border,#e2e8f0);border-radius:6px;font-size:14px;outline:none;box-sizing:border-box;}
+      .ss-search input:focus{border-color:var(--primary,#0ea5e9);}
+      .ss-list{overflow-y:auto;max-height:260px;}
+      .ss-option{padding:8px 12px;cursor:pointer;font-size:14px;transition:background .1s;}
+      .ss-option:hover,.ss-option.highlighted{background:var(--bg,#f0f9ff);}
+      .ss-option.selected{background:var(--primary,#0ea5e9);color:#fff;}
+      .ss-option.hidden{display:none;}
     </style>
     <script>
       if (!localStorage.getItem('hrmToken')) window.location.href = '/login.html';
@@ -112,6 +92,28 @@
               <span id="employeeHomeShift">Thông tin ca làm sẽ hiển thị tại đây.</span>
             </div>
           </section>
+          <section class="panel today-attendance-card" id="todayAttendanceCard" hidden>
+            <div class="panel-head">
+              <h2>Chấm công hôm nay</h2>
+              <span id="todayAttendanceDate"></span>
+            </div>
+            <div class="today-attendance-body">
+              <div class="today-attendance-slot" id="todayCheckinSlot">
+                <div class="slot-title"><span class="slot-icon" data-status="empty">○</span> Check-in</div>
+                <div class="slot-time" id="todayCheckinTime">--:--</div>
+                <div class="slot-meta" id="todayCheckinMeta"></div>
+              </div>
+              <div class="today-attendance-slot" id="todayCheckoutSlot">
+                <div class="slot-title"><span class="slot-icon" data-status="empty">○</span> Check-out</div>
+                <div class="slot-time" id="todayCheckoutTime">--:--</div>
+                <div class="slot-meta" id="todayCheckoutMeta"></div>
+              </div>
+            </div>
+            <div class="today-attendance-footer">
+              <span id="todayAttendanceStatus">Chưa chấm công</span>
+              <button type="button" class="ghost" data-quick-view="attendance">Xem chi tiết</button>
+            </div>
+          </section>
           <section class="employee-action-menu" aria-label="Menu thao tác nhanh">
             <button type="button" data-quick-url="/wifi-checkin.html">
               <strong>Nhập vai / Xả vai</strong>
@@ -145,6 +147,28 @@
               <p class="eyebrow">Tài khoản trưởng phòng</p>
               <h2 id="managerHomeGreeting">Xin chào</h2>
               <span id="managerHomeShift">Thông tin phòng ban sẽ hiển thị tại đây.</span>
+            </div>
+          </section>
+          <section class="panel today-attendance-card" id="mgrTodayAttendanceCard" hidden>
+            <div class="panel-head">
+              <h2>Chấm công hôm nay</h2>
+              <span id="mgrTodayAttendanceDate"></span>
+            </div>
+            <div class="today-attendance-body">
+              <div class="today-attendance-slot" id="mgrTodayCheckinSlot">
+                <div class="slot-title"><span class="slot-icon" data-status="empty">○</span> Check-in</div>
+                <div class="slot-time" id="mgrTodayCheckinTime">--:--</div>
+                <div class="slot-meta" id="mgrTodayCheckinMeta"></div>
+              </div>
+              <div class="today-attendance-slot" id="mgrTodayCheckoutSlot">
+                <div class="slot-title"><span class="slot-icon" data-status="empty">○</span> Check-out</div>
+                <div class="slot-time" id="mgrTodayCheckoutTime">--:--</div>
+                <div class="slot-meta" id="mgrTodayCheckoutMeta"></div>
+              </div>
+            </div>
+            <div class="today-attendance-footer">
+              <span id="mgrTodayAttendanceStatus">Chưa chấm công</span>
+              <button type="button" class="ghost" data-quick-view="attendance">Xem chi tiết</button>
             </div>
           </section>
           <section class="employee-action-menu" aria-label="Menu thao tác nhanh của trưởng phòng">
@@ -492,6 +516,18 @@
               <a href="/wifi-checkin.html" target="_blank" class="primary as-link">Mở cổng chấm công WiFi</a>
             </div>
           </section>
+          <section class="panel" id="companyNetworkPanel" hidden>
+            <div class="panel-head">
+              <h2>Cấu hình IP WiFi công ty</h2>
+              <span>Chỉ IP trong danh sách này mới cho phép chấm công WiFi</span>
+            </div>
+            <form id="companyNetworkForm" class="row" style="align-items:flex-end;gap:12px">
+              <label style="flex:2">Tên WiFi <input name="name" placeholder="VD: WiFi Văn phòng chính" required /></label>
+              <label style="flex:2">Địa chỉ IP <input name="ip" placeholder="VD: 183.81.127.39" required /></label>
+              <button class="primary" type="submit">Thêm IP</button>
+            </form>
+            <div class="table-wrap" style="margin-top:12px"><table id="companyNetworkTable"></table></div>
+          </section>
           <form class="panel form" id="attendanceForm">
             <div class="panel-head">
               <h2>Ghi nhận chấm công</h2>
@@ -514,6 +550,8 @@
               <h2>Log chấm công</h2>
               <div class="employee-panel-tools">
                 <input class="search" id="attendanceLogSearch" placeholder="Tìm nhân viên, ngày, IP, thiết bị..." />
+                <input type="month" id="attendanceExportMonth" class="search" style="max-width:150px" title="Tháng xuất Excel (bỏ trống = tất cả)" />
+                <button type="button" class="ghost" id="attendanceExportBtn" title="Xuất Excel chấm công từng ngày">Xuất Excel</button>
                 <span id="attendanceLogCount">Hôm nay và lịch sử</span>
               </div>
             </div>
@@ -728,7 +766,32 @@
                 </select>
               </label>
             </div>
-            <label>N&#7897;i dung <textarea name="content" rows="5" required></textarea></label>
+            <label>Nội dung bài viết</label>
+            <div class="rte-wrap">
+              <div class="rte-toolbar">
+                <select id="rteBlockType" title="Kiểu khối">
+                  <option value="p">Đoạn văn</option>
+                  <option value="h2">Tiêu đề 2</option>
+                  <option value="h3">Tiêu đề 3</option>
+                  <option value="blockquote">Trích dẫn</option>
+                </select>
+                <button type="button" data-cmd="bold" title="In đậm"><b>B</b></button>
+                <button type="button" data-cmd="italic" title="In nghiêng"><i>I</i></button>
+                <button type="button" data-cmd="underline" title="Gạch chân"><u>U</u></button>
+                <button type="button" data-cmd="strikeThrough" title="Gạch ngang"><s>Tx</s></button>
+                <button type="button" data-cmd="insertUnorderedList" title="Danh sách">&bull; List</button>
+                <button type="button" data-cmd="insertOrderedList" title="Danh sách số">1. List</button>
+                <button type="button" data-cmd="createLink" title="Chèn link">Link</button>
+                <button type="button" data-cmd="insertTable" title="Chèn bảng">Bảng</button>
+                <button type="button" data-cmd="undo" title="Hoàn tác">&#8617;</button>
+                <button type="button" data-cmd="redo" title="Làm lại">&#8618;</button>
+                <button type="button" id="rteHtmlToggle" title="Xem/sửa mã nguồn">HTML</button>
+              </div>
+              <div class="rte-editor" id="rteEditor" contenteditable="true"></div>
+              <textarea class="rte-source" id="rteSource" style="display:none;"></textarea>
+              <input type="hidden" name="content" id="rteHiddenContent" />
+              <div class="rte-hint">Soạn thảo trực tiếp bằng thanh định dạng. Nút HTML chỉ dùng khi cần xem/sửa mã nguồn.</div>
+            </div>
             <button class="primary" type="submit">G&#7917;i th&#244;ng b&#225;o</button>
           </form>
           <section class="panel comms-page-panel" data-comms-panel="board">
@@ -757,36 +820,8 @@
             </div>
             <label>L&#253; do <input name="reason" required placeholder="L&#253; do tr&#7921;c &#273;&#234;m" /></label>
             <div class="row">
-              <label>B&#7855;t &#273;&#7847;u 
-                <select name="startTime" required>
-                  <option value="">-- Ch&#7885;n gi&#7901; --</option>
-                  <option value="17:00">17:00</option>
-                  <option value="18:00">18:00</option>
-                  <option value="19:00">19:00</option>
-                  <option value="20:00">20:00</option>
-                  <option value="21:00">21:00</option>
-                  <option value="22:00">22:00</option>
-                  <option value="23:00">23:00</option>
-                  <option value="00:00">00:00</option>
-                  <option value="01:00">01:00</option>
-                  <option value="02:00">02:00</option>
-                </select>
-              </label>
-              <label>K&#7871;t th&#250;c 
-                <select name="endTime" required>
-                  <option value="">-- Ch&#7885;n gi&#7901; --</option>
-                  <option value="22:00">22:00</option>
-                  <option value="23:00">23:00</option>
-                  <option value="00:00">00:00</option>
-                  <option value="01:00">01:00</option>
-                  <option value="02:00">02:00</option>
-                  <option value="03:00">03:00</option>
-                  <option value="04:00">04:00</option>
-                  <option value="05:00">05:00</option>
-                  <option value="06:00">06:00</option>
-                  <option value="07:00">07:00</option>
-                </select>
-              </label>
+              <label>B&#7855;t &#273;&#7847;u <select name="startTime" data-nightshift-time="start" required></select></label>
+              <label>K&#7871;t th&#250;c <select name="endTime" data-nightshift-time="end" required></select></label>
             </div>
             <div class="actions">
               <button class="primary" type="submit">Gửi đơn trực đêm</button>
@@ -891,35 +926,6 @@
             <button class="primary" type="submit" id="submitEvaluationBtn" style="margin-top: 16px;">Nộp đánh giá</button>
           </form>
         </section>
-      </div>
-    </div>
-
-    <!-- Chat Widget -->
-    <div id="chatWidget" class="chat-widget" style="display: none;">
-      <button id="chatToggleBtn" class="chat-toggle-btn" aria-label="Mở khung chat">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
-        <span id="chatUnreadBadge" class="chat-unread-badge" style="display: none;">0</span>
-      </button>
-      <div id="chatWindow" class="chat-window" style="display: none;">
-        <div class="chat-header">
-          <div class="chat-header-title">Trò chuyện với HR</div>
-          <button id="chatCloseBtn" class="chat-close-btn">&times;</button>
-        </div>
-        <div id="chatAdminList" class="chat-admin-list" style="display: none;">
-          <div class="chat-list-title">Tin nhắn nhân viên</div>
-          <ul id="chatUserList"></ul>
-        </div>
-        <div id="chatThread" class="chat-thread">
-          <div class="chat-thread-header" id="chatThreadHeader" style="display: none;">
-            <button id="chatBackBtn" class="chat-btn-back">❮</button>
-            <span id="chatActiveUserName"></span>
-          </div>
-          <div id="chatMessages" class="chat-messages"></div>
-          <form id="chatForm" class="chat-form">
-            <input type="text" id="chatInput" placeholder="Nhập tin nhắn..." autocomplete="off" required>
-            <button type="submit" aria-label="Gửi"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg></button>
-          </form>
-        </div>
       </div>
     </div>
 

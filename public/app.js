@@ -36,8 +36,8 @@ const state = {
   orgPages: {},
 };
 
-const PAGE_SIZE = 5;
-const CARD_PAGE_SIZE = 3;
+const PAGE_SIZE = 50;
+const CARD_PAGE_SIZE = 10;
 
 const titles = {
   dashboard: "Tổng quan hệ thống",
@@ -100,6 +100,7 @@ const policies = {
     canManageEmployeeAccounts: true,
     canManageEmployeeStatus: true,
     canManageDevices: true,
+    canEnterAttendance: true,
     dataScope: "all",
   },
   hr_staff: {
@@ -117,6 +118,7 @@ const policies = {
     canManageTraining: true,
     canBroadcast: true,
     canManageContracts: true,
+    canEnterAttendance: true,
     dataScope: "all",
   },
   director: {
@@ -175,7 +177,7 @@ const policies = {
 
 const money = new Intl.NumberFormat("vi-VN", { style: "currency", currency: "VND", maximumFractionDigits: 0 });
 const number = new Intl.NumberFormat("vi-VN");
-const usePhpApi = !["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
+const usePhpApi = false;
 const moneyFieldNames = new Set([
   "baseSalary",
   "salaryGross",
@@ -203,6 +205,7 @@ const moneyFieldNames = new Set([
   "absentDeduct",
   "lateDeductPerMin",
   "personalIncomeTax",
+  "nightShiftRate",
 ]);
 
 function apiEndpoint(path) {
@@ -273,6 +276,14 @@ async function api(path, options = {}) {
     headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token, ...(options.headers || {}) },
     ...options,
   });
+  if (response.status === 401) {
+    localStorage.removeItem("hrmToken");
+    localStorage.removeItem("hrmUser");
+    if (!location.pathname.endsWith("/login.html")) {
+      location.href = "/login.html";
+    }
+    throw new Error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+  }
   const data = parseJsonResponse(response, text);
   if (!response.ok) throw new Error(data.error || "Có lỗi xảy ra.");
   return data;
@@ -328,7 +339,10 @@ async function load() {
   }
   mountAttendanceLogView();
   fillSelects();
+  initSearchableSelects();
   fillOvertimeTimeOptions();
+  fillNightShiftTimeOptions();
+  wireManagerFilterForms();
   applyPermissions();
   render();
 }
@@ -357,9 +371,9 @@ function fillSelects() {
   const { departments, employees, leaveTypes } = state.data;
   const employeeOptions = visibleEmployeesForForms().map((item) => [item.id, `${item.code} - ${item.fullName}`]);
   const managerOptions = [
-    ["", "-- Chọn quản lý / trưởng phòng / giám đốc --"],
+    ["", "-- Chọn trưởng phòng / phó phòng --"],
     ...employees
-      .filter((item) => ["manager", "deputy_manager", "director", "hr_admin"].includes(item.systemRole) && item.status !== "Đã nghỉ việc")
+      .filter((item) => ["manager", "deputy_manager"].includes(item.systemRole) && item.status !== "Đã nghỉ việc")
       .map((item) => [item.id, `${item.position || "Quản lý"} - ${item.fullName}`])
   ];
 
@@ -390,6 +404,77 @@ function fillSelects() {
   });
 }
 
+function updateManagerSelectForForm(form) {
+  if (!form) return;
+  const empSel = form.querySelector("select[name='employeeId']");
+  const mgrSel = form.querySelector("select[name='managerId']");
+  if (!empSel || !mgrSel) return;
+  const employees = (state.data && state.data.employees) || [];
+  const employee = employees.find((e) => e.id === empSel.value);
+  const previousValue = mgrSel.value;
+  const empRole = employee && employee.systemRole;
+  const active = (e) => e.status !== "Đã nghỉ việc";
+
+  let managers = [];
+  let label = "-- Chọn trưởng phòng / phó phòng --";
+
+  if (empRole === "manager") {
+    // Trưởng phòng nộp mọi loại đơn -> Ban Giám đốc duyệt
+    managers = employees.filter((e) => e.systemRole === "director" && active(e));
+    label = "-- Chọn Ban Giám đốc --";
+  } else if (empRole === "deputy_manager") {
+    // Phó phòng nộp -> chỉ hiện trưởng phòng (manager) cùng phòng ban
+    const empDepts = new Set([
+      employee.departmentId,
+      ...(Array.isArray(employee.secondaryDepartmentIds) ? employee.secondaryDepartmentIds : [])
+    ].filter(Boolean));
+    managers = employees.filter((e) => e.systemRole === "manager" && active(e) && (
+      empDepts.has(e.departmentId) ||
+      (Array.isArray(e.secondaryDepartmentIds) && e.secondaryDepartmentIds.some((d) => empDepts.has(d)))
+    ));
+    label = "-- Chọn trưởng phòng --";
+    // Fallback: nếu không có manager cùng phòng, hiện tất cả manager
+    if (!managers.length) managers = employees.filter((e) => e.systemRole === "manager" && active(e));
+  } else {
+    // Nhân viên thường -> hiện trưởng/phó phòng cùng phòng ban
+    let all = employees.filter((e) => (e.systemRole === "manager" || e.systemRole === "deputy_manager") && active(e));
+    if (employee) {
+      const empDepts = new Set([
+        employee.departmentId,
+        ...(Array.isArray(employee.secondaryDepartmentIds) ? employee.secondaryDepartmentIds : [])
+      ].filter(Boolean));
+      if (empDepts.size > 0) {
+        const sameDept = all.filter((m) => empDepts.has(m.departmentId) || (Array.isArray(m.secondaryDepartmentIds) && m.secondaryDepartmentIds.some((d) => empDepts.has(d))));
+        if (sameDept.length) all = sameDept;
+      }
+    }
+    managers = all;
+  }
+
+  const options = ['<option value="">' + label + '</option>']
+    .concat(managers.map((m) => '<option value="' + m.id + '">' + (m.position || (m.systemRole === "director" ? "Giám đốc" : "Quản lý")) + ' - ' + m.fullName + '</option>'));
+  mgrSel.innerHTML = options.join("");
+  if (managers.some((m) => m.id === previousValue)) mgrSel.value = previousValue;
+}
+
+function wireManagerFilterForms() {
+  ["#leaveForm", "#overtimeForm", "#nightShiftForm"].forEach((selector) => {
+    const form = document.querySelector(selector);
+    if (!form) return;
+    updateManagerSelectForForm(form);
+  });
+}
+
+if (!window.__managerFilterBound) {
+  window.__managerFilterBound = true;
+  document.addEventListener("change", function(e) {
+    const target = e.target;
+    if (!target || target.name !== "employeeId") return;
+    const form = target.closest("#leaveForm, #overtimeForm, #nightShiftForm");
+    if (form) updateManagerSelectForForm(form);
+  }, true);
+}
+
 function standardWorkDaysForEmployee(employee) {
   const value = Number(employee?.standardWorkDays || employee?.payrollWorkDays || employee?.monthlyWorkDays || 0);
   return value > 0 ? value : 26;
@@ -408,19 +493,33 @@ function syncEmployeeInsuranceFields() {
 
 function fillOvertimeTimeOptions() {
   const options = [];
-  for (let total = 5 * 60; total <= 24 * 60; total += 30) {
-    const normalized = total === 24 * 60 ? 0 : total;
-    const hour = String(Math.floor(normalized / 60)).padStart(2, "0");
-    const minute = String(normalized % 60).padStart(2, "0");
+  for (let total = 0; total < 24 * 60; total += 15) {
+    const hour = String(Math.floor(total / 60)).padStart(2, "0");
+    const minute = String(total % 60).padStart(2, "0");
     options.push(`${hour}:${minute}`);
   }
   $all("[data-overtime-time]").forEach((select) => {
     const currentValue = select.value;
     const isStart = select.dataset.overtimeTime === "start";
-    const items = isStart ? options.slice(0, -1) : options.slice(1);
-    select.innerHTML = items.map((time) => `<option value="${time}">${time}</option>`).join("");
-    select.value = items.includes(currentValue) ? currentValue : (isStart ? "17:00" : "20:00");
-    if (!items.includes(select.value)) select.value = items[0] || "";
+    select.innerHTML = options.map((time) => `<option value="${time}">${time}</option>`).join("");
+    select.value = options.includes(currentValue) ? currentValue : (isStart ? "17:00" : "20:00");
+    if (!options.includes(select.value)) select.value = options[0] || "";
+  });
+}
+
+function fillNightShiftTimeOptions() {
+  const options = [];
+  for (let total = 0; total < 24 * 60; total += 30) {
+    const hour = String(Math.floor(total / 60)).padStart(2, "0");
+    const minute = String(total % 60).padStart(2, "0");
+    options.push(`${hour}:${minute}`);
+  }
+  $all("[data-nightshift-time]").forEach((select) => {
+    const currentValue = select.value;
+    const isStart = select.dataset.nightshiftTime === "start";
+    select.innerHTML = options.map((time) => `<option value="${time}">${time}</option>`).join("");
+    select.value = options.includes(currentValue) ? currentValue : (isStart ? "17:00" : "22:00");
+    if (!options.includes(select.value)) select.value = options[0] || "";
   });
 }
 
@@ -547,6 +646,7 @@ function setupNotificationForm() {
     employeeTarget.innerHTML = `Nhân viên nhận <small style="font-weight: normal; color: var(--muted); margin-bottom: 2px;">Giữ Ctrl/Cmd để chọn nhiều nhân viên</small> <select name="employeeIds" data-options="employees" multiple style="height: 110px; padding: 6px;"></select>`;
     form.insertBefore(employeeTarget, contentLabel);
     fillSelects();
+  initSearchableSelects();
   }
   const previousAudience = audience.value;
   if (["director", "manager", "deputy_manager", "hr_admin", "hr_staff"].includes(state.role)) {
@@ -595,6 +695,7 @@ function render() {
   renderContracts();
   renderLeaves();
   renderAttendance();
+  renderCompanyNetworks();
   renderDeviceRegistry();
   renderOvertime();
   renderNightShift();
@@ -606,6 +707,9 @@ function render() {
   renderEmployeeDetail();
   renderEvaluations();
   renderContractDetail();
+  if (typeof formatAllMoneyInputs === "function") formatAllMoneyInputs();
+  if (typeof fillNightShiftTimeOptions === "function") fillNightShiftTimeOptions();
+  if (typeof wireManagerFilterForms === "function") wireManagerFilterForms();
 }
 
 function renderSafetyPanel() {
@@ -744,6 +848,8 @@ function renderEmployeeDashboard() {
   $("#employeeHomeGreeting").textContent = currentActor ? `Xin chào, ${currentActor.fullName}` : "Xin chào";
   $("#employeeHomeShift").textContent = currentActor ? `${currentActor.departmentName || "Phòng ban"} · ${currentActor.shiftLabel || "Ca làm"} · ${currentActor.workDaysLabel || "Lịch làm"}` : "Sẵn sàng cho ngày làm việc.";
 
+  renderTodayAttendance(currentActor);
+
   const notices = employeeNoticeItems(currentActor, leaves, overtime);
   $("#employeeNoticeCount").textContent = `${notices.length} mục`;
   $("#employeeNoticeList").innerHTML = notices.length
@@ -757,6 +863,60 @@ function renderEmployeeDashboard() {
     : `<article class="employee-notice"><span>Hôm nay</span><strong>Chưa có thông báo mới</strong><p>Các cập nhật về nghỉ phép, tăng ca và thông báo nội bộ sẽ xuất hiện tại đây.</p></article>`;
 }
 
+function renderTodayAttendance(currentActor, prefix) {
+  prefix = prefix || "";
+  const cap = prefix ? prefix.charAt(0).toUpperCase() + prefix.slice(1) : "";
+  const id = (name) => prefix ? prefix + cap.substring(0,1).toLowerCase() + name.substring(1) : name;
+  // Simpler: just use prefix + name directly
+  const P = (name) => prefix ? prefix + name.charAt(0).toUpperCase() + name.slice(1) : name;
+  const card = document.getElementById(P("todayAttendanceCard"));
+  if (!card) return;
+  if (!currentActor) { card.hidden = true; return; }
+  card.hidden = false;
+  const today = new Date().toISOString().slice(0, 10);
+  const dateEl = document.getElementById(P("todayAttendanceDate"));
+  if (dateEl) {
+    const d = new Date();
+    const days = ["Chủ nhật","Thứ Hai","Thứ Ba","Thứ Tư","Thứ Năm","Thứ Sáu","Thứ Bảy"];
+    dateEl.textContent = `${days[d.getDay()]}, ${String(d.getDate()).padStart(2,"0")}/${String(d.getMonth()+1).padStart(2,"0")}/${d.getFullYear()}`;
+  }
+  const logs = (state.data?.attendanceLogs || []).filter((l) => l.date === today && l.employeeId === currentActor.id);
+  const log = logs.find((l) => l.checkIn) || {};
+  const hasCheckIn = !!log.checkIn;
+  const hasCheckOut = !!log.checkOut;
+
+  const setSlot = (slotName, filled, time, mode, network) => {
+    const slot = document.getElementById(P(slotName + "Slot"));
+    const icon = slot?.querySelector(".slot-icon");
+    if (icon) { icon.dataset.status = filled ? "done" : "empty"; icon.textContent = filled ? "✓" : "○"; }
+    const timeEl = document.getElementById(P(slotName + "Time"));
+    if (timeEl) timeEl.textContent = filled ? time : "--:--";
+    const metaEl = document.getElementById(P(slotName + "Meta"));
+    if (metaEl) {
+      const lines = [];
+      if (filled && mode) lines.push(`📶 ${mode}`);
+      if (filled && network) lines.push(`📍 ${network}`);
+      metaEl.innerHTML = lines.join("<br>");
+    }
+  };
+  setSlot("todayCheckin", hasCheckIn, log.checkIn, log.mode, log.networkName || log.clientIp);
+  setSlot("todayCheckout", hasCheckOut, log.checkOut, log.mode, log.networkName || log.clientIp);
+
+  const statusEl = document.getElementById(P("todayAttendanceStatus"));
+  if (statusEl) {
+    if (hasCheckIn && hasCheckOut) {
+      statusEl.textContent = "✓ Đã chấm công đầy đủ · Cảm ơn bạn đã hoàn thành chấm công hôm nay!";
+      statusEl.className = "done";
+    } else if (hasCheckIn) {
+      statusEl.textContent = "Đã check-in. Nhớ check-out khi tan ca.";
+      statusEl.className = "";
+    } else {
+      statusEl.textContent = "Chưa chấm công hôm nay";
+      statusEl.className = "";
+    }
+  }
+}
+
 function renderManagerDashboard() {
   toggle("#employeeHome", false);
   toggle("#managerHome", true);
@@ -767,6 +927,7 @@ function renderManagerDashboard() {
   const ownOvertime = state.data.overtimeRequests.filter((item) => item.employeeId === currentActor?.id);
   $("#managerHomeGreeting").textContent = currentActor ? `Xin chào, ${currentActor.fullName}` : "Xin chào";
   $("#managerHomeShift").textContent = currentActor ? `${currentActor.departmentName || "Phòng ban"} · ${team.length} nhân viên trong phạm vi quản lý · ${currentActor.shiftLabel || "Ca làm"}` : "Sẵn sàng cho ngày làm việc.";
+  renderTodayAttendance(currentActor, "mgr");
 
   const personalNotices = employeeNoticeItems(currentActor, ownLeaves, ownOvertime);
   $("#managerNoticeCount").textContent = `${personalNotices.length} mục`;
@@ -1019,7 +1180,7 @@ function employeeRecord(item, showSalary) {
 }
 
 function employeeDetailValue(label, value) {
-  return `<span class="employee-kv detail-kv"><b>${label}</b>${value || "Chưa cập nhật"}</span>`;
+  return `<span class="employee-kv detail-kv"><b>${label}:</b> ${value || "Chưa cập nhật"}</span>`;
 }
 
 function employeeSkills(item) {
@@ -1115,7 +1276,7 @@ function employeeDetailPanel(item) {
         ${employeeDetailValue("Đơn giá trực đêm", money.format(Number(item.nightShiftRate || 0)) + "/giờ")}
         ${employeeDetailValue("Trực đêm đã duyệt tháng gần nhất", money.format(Number(latestPayroll?.nightShiftPay || 0)))}
       </div>
-      <section class="detail-section"><h3>Bảng lương gần nhất</h3><p>${latestPayroll ? `${latestPayroll.month || ""} · ${payrollStatusLabel(latestPayroll.status)} · OT ${latestPayroll.overtimeHours || 0} giờ` : "Chưa có bảng lương."}</p></section>
+      <section class="detail-section"><h3>Bảng lương gần nhất</h3><p>${latestPayroll ? `${latestPayroll.month || ""} · ${payrollStatusLabel(latestPayroll.status)} · OT ${Number(latestPayroll.overtimeHours || 0).toFixed(2)} giờ` : "Chưa có bảng lương."}</p></section>
       <section class="detail-section"><h3>Ghi chú phụ cấp</h3><p>${item.allowanceNote || "Theo chính sách hiện hành của Vitalia."}</p></section>
     `;
   }
@@ -1458,6 +1619,79 @@ function renderAttendance() {
   ]));
 }
 
+function exportAttendanceExcel() {
+  const employeeIds = scopedEmployeeIds();
+  const monthFilter = ($("#attendanceExportMonth")?.value || "").trim();
+  if (!monthFilter) {
+    alert("Vui lòng chọn tháng cần xuất (ô Tháng bên cạnh nút).");
+    return;
+  }
+  const rows = (state.data.attendanceLogs || [])
+    .filter((item) => employeeIds.has(item.employeeId))
+    .filter((item) => String(item.date || "").startsWith(monthFilter));
+  if (!rows.length) {
+    alert(`Không có log chấm công cho tháng ${monthFilter}.`);
+    return;
+  }
+  const groups = new Map();
+  rows.forEach((item) => {
+    const key = item.employeeCode || item.employeeId || "N/A";
+    if (!groups.has(key)) {
+      groups.set(key, {
+        code: item.employeeCode || "",
+        name: item.employeeName || "",
+        department: item.departmentName || "",
+        logs: [],
+      });
+    }
+    groups.get(key).logs.push(item);
+  });
+  const sortedGroups = [...groups.values()].sort((a, b) => String(a.code).localeCompare(String(b.code), "vi", { numeric: true }));
+  sortedGroups.forEach((g) => {
+    g.logs.sort((a, b) => {
+      const byDate = String(a.date || "").localeCompare(String(b.date || ""));
+      if (byDate !== 0) return byDate;
+      return String(a.checkIn || "").localeCompare(String(b.checkIn || ""));
+    });
+  });
+  const esc = (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const headers = ["Ngày", "Giờ vào", "Giờ ra", "Công", "Mạng WiFi", "IP", "Thiết bị", "Phương thức", "Ghi chú"];
+  let bodyHtml = "";
+  sortedGroups.forEach((g) => {
+    bodyHtml += `<tr><td colspan="${headers.length}" style="background:#0A3D3A;color:#fff;font-weight:bold;font-size:13px">${esc(g.code)} — ${esc(g.name)}${g.department ? " · " + esc(g.department) : ""}</td></tr>`;
+    bodyHtml += `<tr>${headers.map((h) => `<th style="background:#F5CE2B;color:#0A3D3A;font-weight:bold">${esc(h)}</th>`).join("")}</tr>`;
+    g.logs.forEach((item) => {
+      const summary = typeof attendanceSummary === "function" ? String(attendanceSummary(item) || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() : "";
+      const cells = [
+        item.date || "",
+        item.checkIn || "",
+        item.checkOut || "",
+        summary,
+        item.networkName || "",
+        item.clientIp || "",
+        item.deviceId || "",
+        item.mode || "",
+        (item.note || "").replace(/[\r\n]+/g, " "),
+      ];
+      bodyHtml += `<tr>${cells.map((c) => `<td style="mso-number-format:'@'">${esc(c)}</td>`).join("")}</tr>`;
+    });
+    bodyHtml += `<tr><td colspan="${headers.length}" style="height:6px;background:#ffffff"></td></tr>`;
+  });
+  const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+<head><meta charset="UTF-8"><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>ChamCong_${esc(monthFilter)}</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]--></head>
+<body><table border="1" style="border-collapse:collapse"><tbody>${bodyHtml}</tbody></table></body></html>`;
+  const bom = "﻿";
+  const blob = new Blob([bom + html], { type: "application/vnd.ms-excel;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `ChamCong_${monthFilter}.xls`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function attendanceSelfieLinks(item) {
   const links = [];
   if (item.checkInSelfieUrl) links.push(`<a class="inline-link" href="${item.checkInSelfieUrl}" target="_blank" rel="noopener">Ảnh vào</a>`);
@@ -1486,6 +1720,24 @@ function renderDeviceRequests() {
     formatDateTime(item.createdAt),
     `<button class="ghost" data-device-request-action="approve" data-id="${item.id}">Duyệt</button><button class="danger" data-device-request-action="reject" data-id="${item.id}">Từ chối</button>`,
   ]));
+}
+
+function renderCompanyNetworks() {
+  const panel = $("#companyNetworkPanel");
+  if (!panel) return;
+  const canManage = policy().canManageEmployees || hasSystemAdminRole();
+  panel.hidden = !canManage;
+  if (!canManage) return;
+  const rows = state.data?.companyNetworks || [];
+  renderTable("#companyNetworkTable", ["Tên WiFi", "Địa chỉ IP", "Thao tác"], rows.map((item) => [
+    item.name || "",
+    item.ip || "",
+    `<button class="danger" data-network-delete="${item.id}">Xóa</button>`
+  ]));
+}
+
+function hasSystemAdminRole() {
+  return ["hr_admin", "hr_staff"].includes(state.role);
 }
 
 function renderDeviceRegistry() {
@@ -1602,10 +1854,11 @@ function renderNightShift() {
   }
   const p = policy();
   tbody.innerHTML = rows.map((item) => {
-    const hours = item.hours || item.totalHours || "";
+    const rawHours = item.hours || item.totalHours || "";
+    const hours = rawHours !== "" ? Number(rawHours).toFixed(2) : "";
     const actions = nightShiftActions(item);
-    return `<tr style="background: rgba(20, 22, 42, 0.92); color: #ffffff;">
-      <td><strong style="color: #ffffff;">${item.employeeName || ""}</strong><br><span style="color: rgba(255, 255, 255, 0.7);">${item.departmentName || ""}</span></td>
+    return `<tr style="background: var(--card-bg, #ffffff); color: var(--ink, #21324a);">
+      <td><strong style="color: var(--ink, #21324a);">${item.employeeName || ""}</strong><br><span style="color: var(--muted, #637083);">${item.departmentName || ""}</span></td>
       <td>${formatDate(item.date)}</td>
       <td>${item.startTime || ""} – ${item.endTime || ""}</td>
       <td>${hours ? hours + " giờ" : ""}</td>
@@ -1688,6 +1941,7 @@ function renderPayroll() {
     renderTable("#payrollTable", ["Tháng", "Lương", "Quy trình", "Thao tác", "Phản hồi"], page.rows.map((item) => {
       const additions = [
         item.overtimePay ? `OT ${money.format(item.overtimePay)}` : "",
+        item.nightShiftPay ? `Trực đêm ${money.format(item.nightShiftPay)} (${Number(item.nightShiftHours || 0).toFixed(2)}h)` : "",
         item.bonus ? `Thưởng ${money.format(item.bonus)}` : "",
         item.commission ? `Hoa hồng ${money.format(item.commission)}` : "",
         item.allowance ? `Phụ cấp ${money.format(item.allowance)}` : ""
@@ -1845,7 +2099,7 @@ function renderPayrollQuickActions(rows) {
 }
 
 function payrollDetailValue(label, value) {
-  return `<div class="detail-kv"><small>${label}</small><strong>${value ?? ""}</strong></div>`;
+  return `<div class="detail-kv"><small>${label}:</small> <strong>${value ?? ""}</strong></div>`;
 }
 
 function payrollWarningList(item) {
@@ -1898,6 +2152,7 @@ function renderPayrollDetail() {
         ${payrollDetailValue("Tăng ca", money.format(item.overtimePay || 0))}
         ${payrollDetailValue("Giờ OT thử việc", item.probationOvertimeHours || 0)}
         ${payrollDetailValue("Giờ OT chính thức", item.officialOvertimeHours || 0)}
+        ${payrollDetailValue("Trực đêm", `${money.format(item.nightShiftPay || 0)} (${Number(item.nightShiftHours || 0).toFixed(2)} giờ)`)}
         ${payrollDetailValue("Thưởng", money.format(item.bonus || 0))}
         ${payrollDetailValue("Hoa hồng", money.format(item.commission || 0))}
       </div>
@@ -2170,8 +2425,8 @@ function attendanceSummary(item) {
   const parts = [];
   const lateMinutes = computedLateMinutes(item);
   const earlyLeaveMinutes = computedEarlyLeaveMinutes(item);
-  if (item.totalHours) parts.push(`${item.totalHours} giờ`);
-  if (Number(item.overtimeHours || 0) > 0) parts.push(`OT ${item.overtimeHours} giờ`);
+  if (item.totalHours) parts.push(`${Number(item.totalHours).toFixed(2)} giờ`);
+  if (Number(item.overtimeHours || 0) > 0) parts.push(`OT ${Number(item.overtimeHours).toFixed(2)} giờ`);
   if (lateMinutes > 0) parts.push(`<span class="badge warn">Muộn ${lateMinutes}p</span>`);
   if (earlyLeaveMinutes > 0) parts.push(`<span class="badge warn">Về sớm ${earlyLeaveMinutes}p</span>`);
   return parts.length ? parts.join("<br>") : "<span>Đúng giờ</span>";
@@ -2442,16 +2697,123 @@ function enhancePickers() {
   });
 }
 
+function initSearchableSelects() {
+  document.querySelectorAll(".ss-wrap").forEach(w => {
+    const sel = w.querySelector("select");
+    if (sel) {
+      sel.style.cssText = "";
+      sel.removeAttribute("tabindex");
+      sel.removeAttribute("aria-hidden");
+      w.replaceWith(sel);
+    }
+  });
+  document.querySelectorAll("select[data-options='employees']:not([multiple])").forEach(sel => {
+    if (sel.closest(".ss-wrap")) return;
+    const parentLabel = sel.closest("label");
+    const wrap = document.createElement("div");
+    wrap.className = "ss-wrap";
+    sel.parentNode.insertBefore(wrap, sel);
+    wrap.appendChild(sel);
+    sel.style.cssText = "position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;";
+    sel.setAttribute("tabindex", "-1");
+    sel.setAttribute("aria-hidden", "true");
+
+    const display = document.createElement("div");
+    display.className = "ss-display";
+    display.textContent = sel.options[sel.selectedIndex]?.textContent || "Chọn nhân viên...";
+    wrap.appendChild(display);
+
+    const dd = document.createElement("div");
+    dd.className = "ss-dropdown";
+    dd.innerHTML = '<div class="ss-search"><input type="text" placeholder="Tìm nhân viên..." autocomplete="off"></div><div class="ss-list"></div>';
+    wrap.appendChild(dd);
+
+    const searchInput = dd.querySelector("input");
+    const listEl = dd.querySelector(".ss-list");
+
+    if (parentLabel) {
+      parentLabel.addEventListener("click", (e) => {
+        if (e.target === parentLabel || e.target.tagName === "LABEL") return;
+      });
+    }
+
+    wrap.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    function buildOptions() {
+      listEl.innerHTML = "";
+      Array.from(sel.options).forEach((opt, i) => {
+        const div = document.createElement("div");
+        div.className = "ss-option" + (i === sel.selectedIndex ? " selected" : "");
+        div.textContent = opt.textContent;
+        div.dataset.value = opt.value;
+        div.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          sel.value = opt.value;
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+          display.textContent = opt.textContent;
+          dd.classList.remove("open");
+          listEl.querySelectorAll(".selected").forEach(el => el.classList.remove("selected"));
+          div.classList.add("selected");
+        });
+        listEl.appendChild(div);
+      });
+    }
+
+    display.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      document.querySelectorAll(".ss-dropdown.open").forEach(d => { if (d !== dd) d.classList.remove("open"); });
+      dd.classList.toggle("open");
+      if (dd.classList.contains("open")) {
+        buildOptions();
+        searchInput.value = "";
+        setTimeout(() => searchInput.focus(), 10);
+      }
+    });
+
+    searchInput.addEventListener("input", () => {
+      const q = searchInput.value.toLowerCase().trim();
+      listEl.querySelectorAll(".ss-option").forEach(opt => {
+        opt.classList.toggle("hidden", q && !opt.textContent.toLowerCase().includes(q));
+      });
+    });
+
+    searchInput.addEventListener("mousedown", (e) => e.stopPropagation());
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") dd.classList.remove("open");
+    });
+
+    const observer = new MutationObserver(() => {
+      display.textContent = sel.options[sel.selectedIndex]?.textContent || "Chọn nhân viên...";
+    });
+    observer.observe(sel, { childList: true, attributes: true });
+  });
+}
+
+document.addEventListener("click", () => {
+  document.querySelectorAll(".ss-dropdown.open").forEach(d => d.classList.remove("open"));
+});
+
 function formatDateTime(value) {
   if (!value) return "";
   return new Date(value).toLocaleString("vi-VN");
 }
 
 function formData(form) {
+  const rteEditor = form.querySelector(".rte-editor");
+  const rteSource = form.querySelector(".rte-source");
+  const rteHidden = form.querySelector("input[name='content'][type='hidden']");
+  if (rteEditor && rteHidden) {
+    rteHidden.value = rteSource && rteSource.style.display !== "none" ? rteSource.value : rteEditor.innerHTML;
+  }
   const data = Object.fromEntries(new FormData(form).entries());
   Object.keys(data).forEach((key) => {
     if (moneyFieldNames.has(key)) {
-      data[key] = String(data[key] || "0").replace(/[^\d.-]/g, "") || "0";
+      data[key] = String(data[key] || "0").replace(/[^\d-]/g, "") || "0";
     }
   });
   $all("input[type=file]", form).forEach((input) => {
@@ -2667,6 +3029,7 @@ function openEmployeeEdit(id) {
     field.value = value ?? "";
   });
   syncEmployeeInsuranceFields();
+  if (typeof formatAllMoneyInputs === "function") formatAllMoneyInputs();
   const title = $("#employeeFormTitle");
   const submitButton = $("#employeeSubmitButton");
   if (title) title.textContent = "Chỉnh sửa hồ sơ nhân viên";
@@ -2769,6 +3132,7 @@ function wireEvents() {
     state.pagination.attendance = 1;
     renderAttendance();
   });
+  $("#attendanceExportBtn")?.addEventListener("click", () => exportAttendanceExcel());
   $("#leaveSearch")?.addEventListener("input", (event) => {
     state.leaveSearch = event.target.value || "";
     state.pagination.leave = 1;
@@ -2933,6 +3297,17 @@ function wireEvents() {
   wireForm("#employeeForm", "/api/employees", "Đã lưu hồ sơ nhân viên.", () => policy().canCreateEmployee);
   wireForm("#leaveForm", "/api/leave/requests", "Đã gửi đơn nghỉ phép.", () => policy().canSubmitLeaveForAll || policy().canSubmitOwnLeave || ["manager", "deputy_manager"].includes(state.role));
   wireForm("#attendanceForm", "/api/attendance", "Đã lưu log chấm công.", () => policy().canEnterAttendance || policy().canSelfCheckin);
+  wireForm("#companyNetworkForm", "/api/company-networks", "Đã thêm IP WiFi công ty.", () => hasSystemAdminRole());
+  document.addEventListener("click", async (event) => {
+    const delBtn = event.target.closest("[data-network-delete]");
+    if (!delBtn) return;
+    if (!confirm("Xóa IP này khỏi danh sách WiFi công ty?")) return;
+    try {
+      await api(`/api/company-networks/${delBtn.dataset.networkDelete}`, { method: "DELETE" });
+      await load();
+      toast("Đã xóa IP.");
+    } catch (error) { toast(error.message); }
+  });
   wireForm("#overtimeForm", "/api/overtime", "Đã gửi giờ tăng ca.", () => policy().canSubmitOvertime);
   wireForm("#nightShiftForm", "/api/night-shift", "Đã gửi đơn trực đêm.", () => policy().canSubmitOvertime);
   wireForm("#payrollAutoForm", "/api/payroll/calculate", "Đã chạy tính lương tự động. Công lấy từ log, tăng ca lấy từ đơn đã duyệt.", () => policy().canRunPayroll);
@@ -3220,379 +3595,135 @@ async function renderBalance() {
   `;
 }
 
+// Rich Text Editor
+(function initRTE() {
+  const editor = document.getElementById("rteEditor");
+  const source = document.getElementById("rteSource");
+  const hidden = document.getElementById("rteHiddenContent");
+  const htmlToggle = document.getElementById("rteHtmlToggle");
+  const blockSelect = document.getElementById("rteBlockType");
+  if (!editor) return;
+
+  let htmlMode = false;
+
+  function syncHidden() {
+    hidden.value = htmlMode ? source.value : editor.innerHTML;
+  }
+
+  document.querySelectorAll(".rte-toolbar button[data-cmd]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (htmlMode) return;
+      const cmd = btn.dataset.cmd;
+      if (cmd === "createLink") {
+        const url = prompt("Nhập URL:", "https://");
+        if (url) document.execCommand("createLink", false, url);
+      } else if (cmd === "insertTable") {
+        const rows = parseInt(prompt("Số dòng:", "3"), 10) || 3;
+        const cols = parseInt(prompt("Số cột:", "3"), 10) || 3;
+        let html = "<table><thead><tr>";
+        for (let c = 0; c < cols; c++) html += "<th>Tiêu đề</th>";
+        html += "</tr></thead><tbody>";
+        for (let r = 0; r < rows - 1; r++) {
+          html += "<tr>";
+          for (let c = 0; c < cols; c++) html += "<td>&nbsp;</td>";
+          html += "</tr>";
+        }
+        html += "</tbody></table><p><br></p>";
+        document.execCommand("insertHTML", false, html);
+      } else {
+        document.execCommand(cmd, false, null);
+      }
+      editor.focus();
+      syncHidden();
+    });
+  });
+
+  if (blockSelect) {
+    blockSelect.addEventListener("change", () => {
+      if (htmlMode) return;
+      document.execCommand("formatBlock", false, blockSelect.value);
+      editor.focus();
+      syncHidden();
+    });
+  }
+
+  if (htmlToggle) {
+    htmlToggle.addEventListener("click", () => {
+      htmlMode = !htmlMode;
+      if (htmlMode) {
+        source.value = editor.innerHTML;
+        editor.style.display = "none";
+        source.style.display = "block";
+        htmlToggle.style.background = "var(--primary,#0ea5e9)";
+        htmlToggle.style.color = "#fff";
+      } else {
+        editor.innerHTML = source.value;
+        source.style.display = "none";
+        editor.style.display = "block";
+        htmlToggle.style.background = "";
+        htmlToggle.style.color = "";
+      }
+      syncHidden();
+    });
+  }
+
+  editor.addEventListener("input", syncHidden);
+  source.addEventListener("input", syncHidden);
+
+  const form = document.getElementById("notificationForm");
+  if (form) {
+    form.addEventListener("submit", (e) => {
+      syncHidden();
+      if (!hidden.value || hidden.value === "<br>" || hidden.value.replace(/<[^>]*>/g, "").trim() === "") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        toast("Vui lòng nhập nội dung thông báo.");
+        editor.focus();
+      }
+    }, true);
+    form.addEventListener("reset", () => {
+      setTimeout(() => { editor.innerHTML = ""; source.value = ""; hidden.value = ""; }, 0);
+    });
+  }
+})();
+
 enhancePickers();
+(function initMoneyFormat() {
+  function fmt(v) {
+    const n = String(v).replace(/[^\d]/g, "");
+    return n.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  }
+  window.formatAllMoneyInputs = function() {
+    document.querySelectorAll("input").forEach(inp => {
+      if (!moneyFieldNames.has(inp.name) || document.activeElement === inp) return;
+      const raw = String(inp.value || "").replace(/[^\d]/g, "");
+      if (raw) inp.value = fmt(raw);
+    });
+  };
+  document.addEventListener("input", (e) => {
+    const inp = e.target;
+    if (inp.tagName !== "INPUT" || !moneyFieldNames.has(inp.name)) return;
+    const raw = inp.value.replace(/[^\d]/g, "");
+    const pos = inp.selectionStart;
+    const dotsBefore = (inp.value.slice(0, pos).match(/\./g) || []).length;
+    inp.value = fmt(raw);
+    const dotsAfter = (inp.value.slice(0, pos).match(/\./g) || []).length;
+    inp.setSelectionRange(pos + dotsAfter - dotsBefore, pos + dotsAfter - dotsBefore);
+  });
+  document.addEventListener("focusin", (e) => {
+    const inp = e.target;
+    if (inp.tagName !== "INPUT" || !moneyFieldNames.has(inp.name)) return;
+    if (inp.value && !/\./.test(inp.value)) inp.value = fmt(inp.value);
+  });
+  document.addEventListener("focusout", (e) => {
+    const inp = e.target;
+    if (inp.tagName !== "INPUT" || !moneyFieldNames.has(inp.name)) return;
+    const raw = inp.value.replace(/[^\d]/g, "");
+    inp.value = raw ? fmt(raw) : "";
+  });
+})();
 wireEvents();
 load().catch((error) => toast(error.message));
-
-/* =========================================================
-   CHAT SYSTEM
-========================================================= */
-let chatPollTimer = null;
-let lastChatUnreadCount = 0;
-let isFirstChatPoll = true;
-let currentChatReceiverId = "";
-let chatMessagesCache = [];
-
-function initChatSystem() {
-  const toggleBtn = document.getElementById("chatToggleBtn");
-  const chatWindow = document.getElementById("chatWindow");
-  const closeBtn = document.getElementById("chatCloseBtn");
-  const chatForm = document.getElementById("chatForm");
-  const adminList = document.getElementById("chatAdminList");
-  const chatThread = document.getElementById("chatThread");
-  const backBtn = document.getElementById("chatBackBtn");
-  const chatWidget = document.getElementById("chatWidget");
-  const activeUserName = document.getElementById("chatActiveUserName");
-  
-  if (!toggleBtn) return;
-  chatWidget.style.display = "block";
-  
-  const isAdmin = ["hr_admin", "hr_staff", "director"].includes(state.role || "");
-
-  toggleBtn.onclick = async () => {
-    chatWindow.classList.toggle("chat-open");
-    if (chatWindow.classList.contains("chat-open")) {
-      // Ẩn badge ngay khi mở chat
-      resetChatUnreadBadge();
-      if (isAdmin) {
-        if (!currentChatReceiverId) {
-          adminList.style.display = "block";
-          chatThread.style.display = "none";
-          renderAdminChatList();
-        } else {
-          adminList.style.display = "none";
-          chatThread.style.display = "flex";
-          document.getElementById("chatThreadHeader").style.display = "flex";
-          await fetchChatMessages();
-        }
-      } else {
-        adminList.style.display = "none";
-        chatThread.style.display = "flex";
-        document.getElementById("chatThreadHeader").style.display = "none";
-        await fetchChatMessages();
-      }
-      startChatPolling();
-    } else {
-      stopChatPolling();
-      // Khi đóng chat, cập nhật badge theo unread count thực tế
-      pollUnreadBadge();
-    }
-  };
-  
-  closeBtn.onclick = () => {
-    chatWindow.classList.remove("chat-open");
-    stopChatPolling();
-    // Cập nhật lại badge sau khi đóng
-    pollUnreadBadge();
-  };
-
-  if(backBtn) {
-    backBtn.onclick = () => {
-      currentChatReceiverId = "";
-      adminList.style.display = "block";
-      chatThread.style.display = "none";
-      startChatPolling();
-    };
-  }
-
-  if(chatForm) {
-    chatForm.onsubmit = async (e) => {
-      e.preventDefault();
-      const input = document.getElementById("chatInput");
-      const content = input.value.trim();
-      if (!content) return;
-      
-      input.disabled = true;
-      try {
-        const res = await fetch(apiEndpoint("/api/chat"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "Authorization": `Bearer ${localStorage.getItem('hrmToken')}` },
-          body: JSON.stringify({ receiver_id: currentChatReceiverId, content })
-        });
-        if (res.ok) {
-          input.value = "";
-          fetchChatMessages();
-        }
-      } catch (e) {
-        console.error(e);
-      } finally {
-        input.disabled = false;
-        input.focus();
-      }
-    };
-  }
-  
-  setInterval(pollUnreadBadge, 10000);
-  pollUnreadBadge();
-}
-
-function parseIsRead(val) {
-  // PHP fetchAll returns strings: "0" or "1"
-  return val === 1 || val === true || val === "1";
-}
-
-function resetChatUnreadBadge() {
-  lastChatUnreadCount = 0;
-  const badge = document.getElementById("chatUnreadBadge");
-  if (badge) {
-    badge.textContent = "0";
-    badge.style.display = "none";
-  }
-}
-
-async function markChatMessagesRead(messages, isAdmin) {
-  const myId = isAdmin ? "admin" : state.actorId;
-  const unreadIncoming = (messages || []).filter(m => {
-    const senderId = m.senderId || m.sender_id || "";
-    const receiverId = m.receiverId || m.receiver_id || "";
-    const isRead = parseIsRead(m.isRead !== undefined ? m.isRead : m.is_read);
-    return senderId && receiverId === myId && !isRead;
-  });
-  if (unreadIncoming.length === 0) return 0;
-
-  const senderIds = [...new Set(unreadIncoming.map(m => m.senderId || m.sender_id || "").filter(Boolean))];
-  await Promise.all(senderIds.map(senderId => fetch(apiEndpoint("/api/chat/read"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${localStorage.getItem('hrmToken')}` },
-    body: JSON.stringify({ sender_id: isAdmin ? senderId : "admin" })
-  })));
-  resetChatUnreadBadge();
-  return unreadIncoming.length;
-}
-
-async function pollUnreadBadge() {
-  if (!localStorage.getItem('hrmToken')) return;
-  const chatWindow = document.getElementById("chatWindow");
-  const chatIsOpen = chatWindow && chatWindow.classList.contains("chat-open");
-  
-  // Nếu chat đang mở, không cần poll badge (người dùng đang xem)
-  if (chatIsOpen) return;
-  
-  try {
-    const res = await fetch(apiEndpoint("/api/chat") + "?_t=" + Date.now(), {
-      headers: { "Authorization": `Bearer ${localStorage.getItem('hrmToken')}` }
-    });
-    if (res.ok) {
-      const data = await res.json();
-      const isAdmin = ["hr_admin", "hr_staff", "director"].includes(state.role || "");
-      const myId = isAdmin ? "admin" : state.actorId;
-      // Chỉ đếm tin nhắn CHƯA ĐỌC gửi đến mình
-      const unreadCount = data.messages.filter(m => {
-        const rid = m.receiverId || m.receiver_id || '';
-        const isRead = parseIsRead(m.isRead !== undefined ? m.isRead : m.is_read);
-        return rid === myId && !isRead;
-      }).length;
-      
-      if (!isFirstChatPoll && unreadCount > lastChatUnreadCount) {
-        toast("Bạn có tin nhắn mới từ HR/Nhân viên");
-      }
-      isFirstChatPoll = false;
-      lastChatUnreadCount = unreadCount;
-
-      // Cập nhật badge (chỉ khi chat đóng - đã kiểm tra ở trên)
-      const badge = document.getElementById("chatUnreadBadge");
-      if (badge) {
-        badge.textContent = unreadCount;
-        badge.style.display = unreadCount > 0 ? "block" : "none";
-      }
-    }
-  } catch (e) {}
-}
-
-async function renderAdminChatList() {
-  try {
-    const res = await fetch(apiEndpoint("/api/chat") + "?_t=" + Date.now(), {
-      headers: { "Authorization": `Bearer ${localStorage.getItem('hrmToken')}` }
-    });
-    if (!res.ok) return;
-    const data = await res.json();
-    const ul = document.getElementById("chatUserList");
-    if(!ul) return;
-    ul.innerHTML = "";
-    
-    let totalUnread = 0;
-    const users = {};
-    data.messages.forEach(m => {
-      // Normalize fields (PHP returns snake_case, is_read as string "0"/"1")
-      const senderId = m.senderId || m.sender_id || '';
-      const receiverId = m.receiverId || m.receiver_id || '';
-      const isReadRaw = m.isRead !== undefined ? m.isRead : m.is_read;
-      const isRead = parseIsRead(isReadRaw);
-      const otherId = senderId === "admin" ? receiverId : senderId;
-      if (!otherId) return;
-      if (!users[otherId]) users[otherId] = { id: otherId, unread: 0, lastMsg: null };
-      // Chỉ đếm tin CHƯA ĐỌC gửi đến admin (không đếm tin admin gửi đi)
-      if (receiverId === "admin" && !isRead) {
-          users[otherId].unread++;
-          totalUnread++;
-      }
-      users[otherId].lastMsg = {...m, senderId, receiverId, isRead, createdAt: m.createdAt || m.created_at};
-    });
-
-    if (!isFirstChatPoll && totalUnread > lastChatUnreadCount) {
-      toast("Bạn có tin nhắn mới từ Nhân viên");
-    }
-    isFirstChatPoll = false;
-    lastChatUnreadCount = totalUnread;
-
-    // Chỉ cập nhật badge khi chat đóng
-    const chatWindow = document.getElementById("chatWindow");
-    const chatIsOpen = chatWindow && chatWindow.classList.contains("chat-open");
-    const badge = document.getElementById("chatUnreadBadge");
-    if (chatIsOpen && totalUnread > 0) {
-      await markChatMessagesRead(data.messages, true);
-      totalUnread = 0;
-      Object.values(users).forEach(u => {
-        u.unread = 0;
-      });
-    }
-    if (badge && !chatIsOpen) {
-      badge.textContent = totalUnread;
-      badge.style.display = totalUnread > 0 ? "block" : "none";
-    }
-    
-    const allUsers = [...Object.values(users)];
-    const employees = state.data?.employees || [];
-    employees.forEach(e => {
-      if (!users[e.id]) {
-        allUsers.push({ id: e.id, unread: 0, lastMsg: null });
-      }
-    });
-
-    if (allUsers.length === 0) {
-      ul.innerHTML = '<li style="padding:16px;text-align:center;color:var(--text-muted,#64748b);font-size:13px;">Chưa có nhân viên nào</li>';
-      return;
-    }
-    
-    allUsers.sort((a, b) => {
-      if (a.unread !== b.unread) return b.unread - a.unread;
-      const tA = a.lastMsg ? new Date((a.lastMsg.createdAt||'').replace(' ','T')).getTime() : 0;
-      const tB = b.lastMsg ? new Date((b.lastMsg.createdAt||'').replace(' ','T')).getTime() : 0;
-      return tB - tA;
-    });
-    
-    allUsers.forEach(u => {
-      const emp = state.data?.employees?.find(e => e.id === u.id);
-      const name = emp ? emp.fullName : (u.id || "Unknown");
-      const li = document.createElement("li");
-      if (u.unread > 0) li.className = "unread";
-      li.innerHTML = `
-        <span style="display:flex;align-items:center;gap:8px;">
-          <div style="width:32px;height:32px;border-radius:50%;background:#e2e8f0;display:flex;align-items:center;justify-content:center;font-weight:bold;color:var(--primary);">${name.charAt(0)}</div>
-          <div style="display:flex;flex-direction:column;">
-            <span style="${u.unread > 0 ? 'font-weight:bold;color:var(--ink,#0f172a);' : ''}">${name}</span>
-            ${u.lastMsg ? `<span style="font-size:11px;${u.unread > 0 ? 'font-weight:bold;color:var(--primary,#0ea5e9);' : 'color:var(--text-muted,#64748b);font-weight:normal;'}">${u.lastMsg.content.substring(0, 20)}...</span>` : ""}
-          </div>
-        </span>
-        ${u.unread > 0 ? `<span style="background:#ef4444;color:#fff;border-radius:10px;padding:2px 6px;font-size:11px;">${u.unread}</span>` : ""}
-      `;
-      li.onclick = () => {
-        currentChatReceiverId = u.id;
-        stopChatPolling();
-        document.getElementById("chatAdminList").style.display = "none";
-        document.getElementById("chatThread").style.display = "flex";
-        document.getElementById("chatThreadHeader").style.display = "flex";
-        document.getElementById("chatActiveUserName").textContent = name;
-        // Directly fetch messages then start polling (currentChatReceiverId is now set)
-        fetchChatMessages();
-        chatPollTimer = setInterval(fetchChatMessages, 5000);
-      };
-      ul.appendChild(li);
-    });
-  } catch (e) { console.error(e); }
-}
-
-async function fetchChatMessages() {
-  try {
-    const isAdmin = ["hr_admin", "hr_staff", "director"].includes(state.role || "");
-    const url = isAdmin && currentChatReceiverId ? apiEndpoint(`/api/chat?receiver_id=${currentChatReceiverId}&_t=${Date.now()}`) : apiEndpoint(`/api/chat?_t=${Date.now()}`);
-    const res = await fetch(url, { headers: { "Authorization": `Bearer ${localStorage.getItem('hrmToken')}` } });
-    if (!res.ok) return;
-    const data = await res.json();
-    
-    const myId = isAdmin ? "admin" : state.actorId;
-    // Đếm tin chưa đọc gửi đến mình trong cuộc hội thoại hiện tại
-    const unreadInThread = data.messages.filter(m => {
-      const rid = m.receiverId || m.receiver_id || '';
-      const isRead = parseIsRead(m.isRead !== undefined ? m.isRead : m.is_read);
-      return rid === myId && !isRead;
-    }).length;
-    
-    // Toast khi có tin mới (chỉ khi chat đóng - nếu mở thì đang xem rồi)
-    const chatWindow = document.getElementById("chatWindow");
-    const chatIsOpen = chatWindow && chatWindow.classList.contains("chat-open");
-    if (!isFirstChatPoll && unreadInThread > lastChatUnreadCount && !chatIsOpen) {
-      toast(isAdmin ? "Bạn có tin nhắn mới từ Nhân viên" : "Bạn có tin nhắn mới từ HR");
-    }
-    isFirstChatPoll = false;
-    lastChatUnreadCount = chatIsOpen ? 0 : unreadInThread;
-
-    // Đánh dấu đã đọc ngay khi đang xem thread
-    if (chatIsOpen && unreadInThread > 0) {
-      await markChatMessagesRead(data.messages, isAdmin);
-    }
-    
-    const container = document.getElementById("chatMessages");
-    if(!container) return;
-    container.innerHTML = "";
-    if (data.messages.length === 0) {
-      container.innerHTML = `<div style="text-align:center;padding:20px;color:var(--text-muted);font-size:13px;">Chưa có tin nhắn nào. Bắt đầu trò chuyện!</div>`;
-    }
-    
-    data.messages.map(m => ({...m, senderId: m.senderId||m.sender_id, receiverId: m.receiverId||m.receiver_id, isRead: m.isRead!==undefined?m.isRead:m.is_read, createdAt: m.createdAt||m.created_at})).forEach(m => {
-      const isMe = m.senderId === myId;
-      const div = document.createElement("div");
-      div.className = `chat-message ${isMe ? "me" : "them"}`;
-      div.innerHTML = `
-        <div>${m.content.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>
-        <div class="chat-time">${new Date((m.createdAt||'').replace(' ','T')).toLocaleTimeString([], {hour: "2-digit", minute:"2-digit"})}</div>
-      `;
-      container.appendChild(div);
-    });
-    container.scrollTop = container.scrollHeight;
-  } catch (e) { console.error(e); }
-}
-
-function startChatPolling() {
-  stopChatPolling();
-  const isAdmin = ["hr_admin", "hr_staff", "director"].includes(state.role || "");
-  if (isAdmin && !currentChatReceiverId) {
-    renderAdminChatList();
-    chatPollTimer = setInterval(renderAdminChatList, 5000);
-  } else {
-    fetchChatMessages();
-    chatPollTimer = setInterval(fetchChatMessages, 5000);
-  }
-}
-
-function stopChatPolling() {
-  if (chatPollTimer) {
-    clearInterval(chatPollTimer);
-    chatPollTimer = null;
-  }
-}
-
-// Reliably init chat once state is ready
-function attemptInitChat() {
-  const widget = document.getElementById("chatWidget");
-  if (!widget) return;
-  if (widget.dataset.chatInited) return;
-  widget.dataset.chatInited = "1";
-  initChatSystem();
-}
-
-// Try immediately, then retry via interval until success
-const _chatInitInterval = setInterval(() => {
-  if (localStorage.getItem('hrmToken')) {
-    clearInterval(_chatInitInterval);
-    attemptInitChat();
-  }
-}, 300);
-
-// Safety fallback: clear after 30s
-setTimeout(() => clearInterval(_chatInitInterval), 30000);
-
-
 
 window.editJobChecklist = function(id) {
   const emp = state.data.employees.find(e => e.id === id);
@@ -3822,9 +3953,25 @@ $("#btnCreateSingleEvaluation") && $("#btnCreateSingleEvaluation").addEventListe
 });
 
 $("#btnCreateEvaluationCycle") && $("#btnCreateEvaluationCycle").addEventListener("click", () => {
-  if (!confirm("Tạo đợt đánh giá năng lực cho tháng này cho tất cả nhân viên?")) return;
-  api("/api/evaluation-cycles", { method: "POST", body: JSON.stringify({}) }).then(() => {
-    toast("Đã tạo đợt đánh giá mới");
+  if (!confirm("Tạo / bổ sung đợt đánh giá năng lực cho tháng này?\n\n(Nếu tháng này đã có đợt, hệ thống sẽ bổ sung phiếu cho những NV còn thiếu, không tạo đợt trùng.)")) return;
+  api("/api/evaluation-cycles", { method: "POST", body: JSON.stringify({}) }).then((r) => {
+    const created = r?.created ?? 0;
+    const alreadyHad = r?.alreadyHad ?? 0;
+    const skipped = r?.skipped ?? 0;
+    const skippedList = r?.skippedEmployees || [];
+    const isNew = r?.isNewCycle;
+    let msg = isNew
+      ? `Đã tạo đợt đánh giá mới: ${created} phiếu.`
+      : `Đợt tháng này đã có sẵn. Bổ sung: ${created} phiếu mới (${alreadyHad} NV đã có phiếu trước đó).`;
+    if (skipped > 0) {
+      msg += `\n\n⚠️ ${skipped} nhân viên bị bỏ qua vì chưa có checklist công việc:\n\n`;
+      msg += skippedList.slice(0, 40).map(e => `• ${e.code} — ${e.fullName}`).join("\n");
+      if (skippedList.length > 40) msg += `\n... và ${skippedList.length - 40} người khác`;
+      msg += `\n\nVui lòng vào tab Nhân viên → Chỉnh sửa → Checklist công việc để bổ sung, rồi bấm lại nút này.`;
+      alert(msg);
+    } else {
+      toast(msg);
+    }
     load().then(() => renderEvaluations());
   }).catch(err => alert(err.message));
 });

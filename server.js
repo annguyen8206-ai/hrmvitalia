@@ -2789,6 +2789,16 @@ async function handleApi(req, res) {
       const evaluation = db.performanceEvaluations.find(e => e.id === evaluationId);
       if (!evaluation) return send(res, 404, { error: "Không tìm thấy phiếu đánh giá." });
       if (!hasRole(tokenUser, ["hr_admin", "hr_staff", "manager", "deputy_manager", "director"])) return send(res, 403, { error: "Bạn không có quyền đánh giá." });
+      // Chặn privilege escalation: manager/deputy_manager chỉ được chấm NV trong phòng ban mình quản lý (kể cả kiêm nhiệm).
+      // HR/Director đã được canAccessEmployee cho qua ở line 1141.
+      if (!canAccessEmployee(db, tokenUser, evaluation.employeeId)) {
+        return send(res, 403, { error: "Bạn không có quyền chấm điểm cho nhân viên ngoài phòng ban mình quản lý." });
+      }
+      // Chặn trưởng phòng/phó phòng tự chấm cho chính mình (phải do cấp trên chấm).
+      const actor = tokenEmployee(db, tokenUser);
+      if (actor && actor.id === evaluation.employeeId && !hasRole(tokenUser, ["hr_admin", "hr_staff", "director"])) {
+        return send(res, 403, { error: "Bạn không thể tự chấm điểm cấp quản lý cho chính mình." });
+      }
       
       let totalWeight = 0;
       let managerScoreTotal = 0;

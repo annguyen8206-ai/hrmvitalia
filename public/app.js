@@ -1692,6 +1692,99 @@ function exportAttendanceExcel() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function exportEvaluationsExcel() {
+  const monthFilter = ($("#evaluationExportMonth")?.value || "").trim();
+  if (!monthFilter) {
+    alert("Vui lòng chọn tháng cần xuất Excel đánh giá (ô Tháng bên cạnh nút).");
+    return;
+  }
+  const d = state.data || {};
+  const empMap = {};
+  (d.employees || []).forEach((e) => { empMap[e.id] = e; });
+  const deptMap = {};
+  (d.departments || []).forEach((dp) => { deptMap[dp.id] = dp.name; });
+  const statusLabel = {
+    PENDING_EMPLOYEE: "Chờ NV tự chấm",
+    PENDING_MANAGER: "Chờ QL chấm",
+    COMPLETED: "Hoàn tất",
+  };
+  const rows = (d.performanceEvaluations || []).filter((ev) => String(ev.month || "") === monthFilter);
+  if (!rows.length) {
+    alert(`Không có phiếu đánh giá nào cho tháng ${monthFilter}.`);
+    return;
+  }
+  const groups = new Map();
+  rows.forEach((ev) => {
+    const emp = empMap[ev.employeeId] || {};
+    const deptId = emp.departmentId || "";
+    const deptName = deptMap[deptId] || "(Không rõ phòng ban)";
+    if (!groups.has(deptId)) groups.set(deptId, { name: deptName, items: [] });
+    groups.get(deptId).items.push({ ev, emp });
+  });
+  const sortedGroups = [...groups.values()].sort((a, b) => String(a.name).localeCompare(String(b.name), "vi"));
+  sortedGroups.forEach((g) => {
+    g.items.sort((a, b) => String(a.emp.code || "").localeCompare(String(b.emp.code || ""), "vi", { numeric: true }));
+  });
+  const esc = (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const fmt = (v) => (typeof v === "number" ? Number(v).toFixed(2) : (v || ""));
+  const headers = ["Mã NV", "Họ tên", "Chức vụ", "Trạng thái", "Điểm NV", "Điểm QL", "Điểm cuối", "Xếp loại", "Người chấm", "Ngày cập nhật"];
+  let bodyHtml = "";
+  let totalEmp = 0, totalCompleted = 0, sumFinal = 0;
+  sortedGroups.forEach((g) => {
+    bodyHtml += `<tr><td colspan="${headers.length}" style="background:#0A3D3A;color:#fff;font-weight:bold;font-size:13px">${esc(g.name)} · ${g.items.length} NV</td></tr>`;
+    bodyHtml += `<tr>${headers.map((h) => `<th style="background:#F5CE2B;color:#0A3D3A;font-weight:bold">${esc(h)}</th>`).join("")}</tr>`;
+    let deptCompleted = 0, deptSumFinal = 0;
+    g.items.forEach(({ ev, emp }) => {
+      totalEmp++;
+      const mgr = empMap[ev.managerId];
+      const cells = [
+        emp.code || "",
+        emp.fullName || "",
+        emp.position || "",
+        statusLabel[ev.status] || ev.status || "",
+        fmt(ev.employeeTotalScore),
+        fmt(ev.managerTotalScore),
+        fmt(ev.finalScore),
+        ev.systemRemark || "",
+        mgr ? `${mgr.code} — ${mgr.fullName}` : "",
+        (ev.updatedAt || ev.createdAt || "").slice(0, 19).replace("T", " "),
+      ];
+      if (ev.status === "COMPLETED") {
+        totalCompleted++;
+        deptCompleted++;
+        sumFinal += Number(ev.finalScore) || 0;
+        deptSumFinal += Number(ev.finalScore) || 0;
+      }
+      bodyHtml += `<tr>${cells.map((c, i) => {
+        const align = (i >= 4 && i <= 6) ? "text-align:right;" : "";
+        return `<td style="mso-number-format:'@';${align}">${esc(c)}</td>`;
+      }).join("")}</tr>`;
+    });
+    const deptAvg = deptCompleted > 0 ? (deptSumFinal / deptCompleted).toFixed(2) : "—";
+    bodyHtml += `<tr><td colspan="${headers.length}" style="background:#f3f4f6;font-style:italic;font-size:11px">Trung bình điểm cuối (phòng này): <b>${esc(deptAvg)}</b> · Hoàn tất: ${deptCompleted}/${g.items.length}</td></tr>`;
+    bodyHtml += `<tr><td colspan="${headers.length}" style="height:6px;background:#ffffff"></td></tr>`;
+  });
+  const overallAvg = totalCompleted > 0 ? (sumFinal / totalCompleted).toFixed(2) : "—";
+  bodyHtml =
+    `<tr><td colspan="${headers.length}" style="background:#10233f;color:#fff;font-weight:bold;font-size:14px;text-align:center">TỔNG KẾT ĐÁNH GIÁ NĂNG LỰC — THÁNG ${esc(monthFilter)}</td></tr>` +
+    `<tr><td colspan="${headers.length}" style="background:#e5e7eb;font-size:12px;text-align:center">Tổng số phiếu: <b>${totalEmp}</b> · Đã hoàn tất: <b>${totalCompleted}</b> · Điểm cuối trung bình (toàn công ty): <b>${esc(overallAvg)}</b></td></tr>` +
+    `<tr><td colspan="${headers.length}" style="height:6px;background:#ffffff"></td></tr>` +
+    bodyHtml;
+  const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+<head><meta charset="UTF-8"><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>DanhGia_${esc(monthFilter)}</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]--></head>
+<body><table border="1" style="border-collapse:collapse"><tbody>${bodyHtml}</tbody></table></body></html>`;
+  const bom = "﻿";
+  const blob = new Blob([bom + html], { type: "application/vnd.ms-excel;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `DanhGiaNangLuc_${monthFilter}.xls`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function attendanceSelfieLinks(item) {
   const links = [];
   if (item.checkInSelfieUrl) links.push(`<a class="inline-link" href="${item.checkInSelfieUrl}" target="_blank" rel="noopener">Ảnh vào</a>`);
@@ -3133,6 +3226,7 @@ function wireEvents() {
     renderAttendance();
   });
   $("#attendanceExportBtn")?.addEventListener("click", () => exportAttendanceExcel());
+  $("#evaluationExportBtn")?.addEventListener("click", () => exportEvaluationsExcel());
   $("#leaveSearch")?.addEventListener("input", (event) => {
     state.leaveSearch = event.target.value || "";
     state.pagination.leave = 1;

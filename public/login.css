@@ -1,8 +1,8 @@
 :root {
-  --primary: #0A9396;
-  --secondary: #2EC4B6;
-  --dark: #023047;
-  --bg-color: #F0FDFA;
+  --primary: #19ADA3;
+  --secondary: #F5CE2B;
+  --dark: #0A3D3A;
+  --bg-color: #F0FCFB;
   --surface: #ffffff;
   --text-main: #0D1B2A;
   --text-muted: #64748b;
@@ -58,6 +58,16 @@ body {
   color: var(--text-muted);
   font-size: 14px;
   margin-top: 8px;
+}
+
+.brand-slogan {
+  color: var(--primary) !important;
+  font-size: 13px !important;
+  font-weight: 700 !important;
+  letter-spacing: 1.5px;
+  margin-top: 4px !important;
+  margin-bottom: 4px !important;
+  text-transform: uppercase;
 }
 
 .form-group {

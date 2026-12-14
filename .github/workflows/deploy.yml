@@ -1,33 +1,55 @@
-name: Deploy HRM Project
+name: Deploy HRM to VPS
 
 on:
   push:
     branches:
-      - main 
+      - main
+
+  workflow_dispatch:
 
 jobs:
-  web-deploy:
-    name: Deploying HRM
+  test:
+    name: Run safety tests
     runs-on: ubuntu-latest
     steps:
-    - name: 🚚 Get latest code
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
-    
-    - name: 📂 Sync files to Hosting
-      uses: SamKirkland/FTP-Deploy-Action@v4.4.0
-      with:
-        server: ${{ secrets.FTP_SERVER }}
-        username: ${{ secrets.FTP_USERNAME }}
-        password: ${{ secrets.FTP_PASSWORD }}
-        port: 21 
-        # Đường dẫn đã được sửa chính xác theo cấu trúc DirectAdmin của bạn
-        server-dir: ./
-        # Loại bỏ các file rác của Node.js để tránh làm nặng hosting
-        exclude: |
-          **/.git*
-          **/.git*/**
-          **/node_modules/**
-          **/package-lock.json
-          README.md
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Run payroll safety tests
+        run: node tools/payroll-safety-tests.js
+
+  deploy:
+    name: Deploy to VPS via SSH
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync files to VPS
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          source: "server.js,package.json,package-lock.json,public/"
+          target: ${{ secrets.VPS_APP_DIR || '/opt/vitalia-hrm' }}
+          overwrite: true
+
+      - name: Install deps & restart PM2
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          script: |
+            cd ${{ secrets.VPS_APP_DIR || '/opt/vitalia-hrm' }}
+            npm ci --omit=dev
+            pm2 describe vitalia-hrm > /dev/null 2>&1 && pm2 restart vitalia-hrm || pm2 start server.js --name vitalia-hrm --time
+            pm2 save
+            sleep 2
+            curl -sf http://127.0.0.1:3100/api/health || (echo "Health check FAILED" && exit 1)

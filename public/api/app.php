@@ -106,7 +106,12 @@ function verify_password(string $password, ?string $stored): bool {
     $parts = explode('$', $stored);
     if (count($parts) !== 5 || $parts[0] !== 'pbkdf2') return false;
     [, $algo, $rounds, $salt, $expected] = $parts;
-    $actual = hash_pbkdf2($algo, $password, $salt, (int)$rounds, 64, false);
+    // Infer output byte length from stored hash length (hex string = 2 chars per byte)
+    // Node.js uses 32 bytes (64 hex chars), PHP uses 64 bytes (128 hex chars)
+    $hexLen = strlen($expected);
+    $byteLen = (int)($hexLen / 2);
+    if ($byteLen < 16) return false; // sanity check
+    $actual = hash_pbkdf2($algo, $password, $salt, (int)$rounds, $byteLen, false);
     return hash_equals($expected, $actual);
 }
 
@@ -423,9 +428,7 @@ function attendance_work_units_in_month(array $db, array $employee, string $mont
         $checkIn = trim((string)($log['checkIn'] ?? ''));
         $checkOut = trim((string)($log['checkOut'] ?? ''));
         if ($checkIn === '' && $checkOut === '') continue;
-        $hours = isset($log['totalHours']) && is_numeric($log['totalHours']) ? (float)$log['totalHours'] : 0.0;
-        if ($hours <= 0 && $checkIn !== '' && $checkOut !== '') $hours = hours_between($checkIn, $checkOut);
-        $unit = ($checkIn !== '' && $checkOut !== '' && $hours >= $normalHours) ? 1.0 : 0.5;
+        $unit = ($checkIn !== '' && $checkOut !== '') ? 1.0 : 0.5;
         $units[$date] = max((float)($units[$date] ?? 0), $unit);
     }
     ksort($units);
@@ -2261,13 +2264,13 @@ try {
             }
         }
         foreach ($db['employees'] as $employee) {
-            if (($employee['code'] ?? '') === ($body['code'] ?? '') && verify_password((string)($body['password'] ?? ''), $employee['passwordHash'] ?? '')) {
-                if (($employee['status'] ?? '') === 'Đã nghỉ việc') respond(403, ['error' => 'Tài khoản nhân viên đã nghỉ việc không được đăng nhập.']);
-                $role = $employee['systemRole'] ?? 'employee';
-                $token = issue_session($db, ['id' => $employee['id'], 'role' => $role, 'accountType' => 'employee']);
-                write_state($pdo, $table, $db);
-                respond(200, ['token' => $token, 'user' => ['id' => $employee['id'], 'code' => $employee['code'], 'fullName' => $employee['fullName'], 'systemRole' => $role, 'accountType' => 'employee', 'departmentId' => $employee['departmentId'] ?? '']]);
-            }
+            if (strcasecmp((string)($employee['code'] ?? ''), (string)($body['code'] ?? '')) !== 0) continue;
+            if (!verify_password((string)($body['password'] ?? ''), $employee['passwordHash'] ?? '')) continue;
+            if (($employee['status'] ?? '') === 'Đã nghỉ việc') respond(403, ['error' => 'Tài khoản nhân viên đã nghỉ việc không được đăng nhập.']);
+            $role = $employee['systemRole'] ?? 'employee';
+            $token = issue_session($db, ['id' => $employee['id'], 'role' => $role, 'accountType' => 'employee']);
+            write_state($pdo, $table, $db);
+            respond(200, ['token' => $token, 'user' => ['id' => $employee['id'], 'code' => $employee['code'], 'fullName' => $employee['fullName'], 'systemRole' => $role, 'accountType' => 'employee', 'departmentId' => $employee['departmentId'] ?? '']]);
         }
         respond(401, ['error' => 'Mã nhân viên hoặc mật khẩu không đúng.']);
     }

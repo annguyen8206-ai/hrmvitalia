@@ -451,6 +451,14 @@ function probationBaseBreakdown(employee = {}, baseSalary = 0, workDays = 26, pa
   if (unknownDays > 0) {
     probationDays += Math.min(unknownDays, Math.round(unknownDays * monthProbationRatio(month, employee)));
     officialDays = Math.max(0, cappedDays - probationDays);
+  } else if (uniqueDates.length > cappedDays) {
+    const diff = uniqueDates.length - cappedDays;
+    if (officialDays >= diff) {
+      officialDays -= diff;
+    } else {
+      probationDays -= (diff - officialDays);
+      officialDays = 0;
+    }
   }
   if (!uniqueDates.length && unknownDays === 0) officialDays = cappedDays;
   const dayRate = Number(baseSalary || 0) / Math.max(Number(workDays || 1), 1);
@@ -1178,7 +1186,8 @@ function canSubmitOvertimeForEmployee(db, tokenUser, employeeId) {
 function canEnterManualAttendanceForEmployee(db, tokenUser, employeeId) {
   const actor = tokenEmployee(db, tokenUser);
   const employee = db.employees.find((item) => item.id === employeeId);
-  return Boolean(actor && employee && ["manager", "deputy_manager"].includes(tokenUser?.role) && employee.id !== actor.id && isInManagedDepartment(actor, employee));
+  if (hasRole(tokenUser, ["hr_admin", "hr_staff"])) return true;
+  return Boolean(actor && employee && ["manager", "deputy_manager"].includes(tokenUser?.role) && (employee.id === actor.id || isInManagedDepartment(actor, employee)));
 }
 
 function scopedEmployeeIdsForToken(db, tokenUser) {
@@ -1249,9 +1258,9 @@ function scopedDashboard(db, tokenUser) {
 function scopedBootstrap(db, view, tokenUser) {
   const employeeIds = scopedEmployeeIdsForToken(db, tokenUser);
   const canSeeHrData = hasRole(tokenUser, ["hr_admin", "hr_staff", "director"]);
-  const canSeeAttendanceLogs = hasRole(tokenUser, ["hr_admin", "hr_staff", "manager"]);
+  const canSeeAttendanceLogs = hasRole(tokenUser, ["hr_admin", "hr_staff", "manager", "deputy_manager", "director"]);
   const actor = tokenEmployee(db, tokenUser);
-  const canSeePayroll = hasRole(tokenUser, ["hr_admin", "hr_staff"]) || ["employee", "manager"].includes(tokenUser?.role);
+  const canSeePayroll = hasRole(tokenUser, ["hr_admin", "hr_staff"]) || ["employee", "manager", "deputy_manager", "director"].includes(tokenUser?.role);
   const payrollRows = hasRole(tokenUser, ["hr_admin", "hr_staff"])
     ? view.payrollRecords.filter((item) => employeeIds.has(item.employeeId))
     : view.payrollRecords.filter((item) => actor && item.employeeId === actor.id);
@@ -1264,7 +1273,9 @@ function scopedBootstrap(db, view, tokenUser) {
     employees: view.employees.filter((item) => visibleIds.has(item.id)).map((item) => sanitizeEmployeeForToken(item, tokenUser)),
 
     leaveRequests: view.leaveRequests.filter((item) => employeeIds.has(item.employeeId) || (actor && item.managerId === actor.id)),
-    attendanceLogs: canSeeAttendanceLogs ? view.attendanceLogs.filter((item) => employeeIds.has(item.employeeId)) : [],
+    attendanceLogs: canSeeAttendanceLogs
+      ? view.attendanceLogs.filter((item) => employeeIds.has(item.employeeId))
+      : (actor ? view.attendanceLogs.filter((item) => item.employeeId === actor.id) : []),
     deviceRequests: canSeeHrData ? (view.deviceRequests || []).filter((item) => employeeIds.has(item.employeeId)) : [],
     urgentAlerts: view.urgentAlerts.filter((item) => canSeeHrData && employeeIds.has(item.employeeId)),
     overtimeRequests: view.overtimeRequests.filter((item) => employeeIds.has(item.employeeId) || (actor && item.managerId === actor.id)),
@@ -1282,6 +1293,8 @@ function scopedBootstrap(db, view, tokenUser) {
     auditLogs: isSystemAdmin(tokenUser) ? db.auditLogs.slice(0, 30) : [],
     evaluationCycles: db.evaluationCycles || [],
     performanceEvaluations: (db.performanceEvaluations || []).filter(item => employeeIds.has(item.employeeId) || (actor && item.managerId === actor.id) || canSeeHrData),
+    paidHolidays: db.paidHolidays || [],
+    companyNetworks: hasRole(tokenUser, ["hr_admin", "hr_staff"]) ? (db.companyNetworks || []) : [],
   };
 }
 
@@ -1322,10 +1335,6 @@ function validateLeaveRequest(db, employee, leaveType, body, days) {
   if (!employee) return "Không tìm thấy nhân viên.";
   if (leaveType.applicableGender && leaveType.applicableGender !== "ALL" && leaveType.applicableGender !== employee.gender) {
     return "Loại phép này không áp dụng cho giới tính của nhân viên.";
-  }
-  const advanceDays = Math.ceil((new Date(`${body.startDate}T00:00:00`) - new Date(new Date().toISOString().slice(0, 10) + "T00:00:00")) / 86400000);
-  if (advanceDays < Number(leaveType.minAdvanceDays || 0)) {
-    return `Loại phép này cần gửi trước tối thiểu ${leaveType.minAdvanceDays} ngày.`;
   }
   if (leaveType.requiresDocument && !String(body.documentUrl || body.attachmentUrl || "").trim()) {
     return "Loại phép này cần có chứng từ/đường dẫn tài liệu.";
@@ -1652,18 +1661,8 @@ function attendanceEligibility(employee, action, dateValue, timeValue, testMode 
   const shiftStart = minutesFromTime(cfg.shiftStart);
   const shiftEnd = minutesFromTime(cfg.shiftEnd);
   if (action === "checkin") {
-    const earliest = shiftStart - cfg.checkinWindow;
-    const latest = shiftStart + cfg.checkinWindow;
-    if (!testMode && (time < earliest || time > latest)) {
-      return { ok: false, error: `Chỉ được check-in từ ${minutesToClock(earliest)} đến ${minutesToClock(latest)}.` };
-    }
     const lateMinutes = Math.max(0, time - shiftStart);
     return { ok: true, lateMinutes, isLate: lateMinutes > 0 };
-  }
-  const earliest = shiftEnd - cfg.checkoutWindow;
-  const latest = shiftEnd + cfg.checkoutWindow;
-  if (!testMode && (time < earliest || time > latest)) {
-    return { ok: false, error: `Chỉ được check-out từ ${minutesToClock(earliest)} đến ${minutesToClock(latest)}.` };
   }
   const earlyLeaveMinutes = Math.max(0, shiftEnd - time);
   return { ok: true, earlyLeaveMinutes, isEarlyLeave: earlyLeaveMinutes > 0 };
@@ -1833,8 +1832,29 @@ function calculatePayrollForEmployee(db, employeeId, month) {
   const completed = logs.filter((item) => item.checkIn && item.checkOut);
   const attendanceDays = new Set(logs.filter((item) => item.checkIn || item.checkOut).map((item) => item.date));
   const requiredDays = cfg.standardWorkDays > 0 ? cfg.standardWorkDays : requiredWorkDaysInMonth(employee, month);
-  const attendanceDayCount = attendanceDays.size;
-  const paidHolidayDays = 0;
+  let attendanceDayCount = 0;
+  for (const date of attendanceDays) {
+    const dailyLogs = logs.filter(item => item.date === date);
+    const checkIn = dailyLogs.map(item => item.checkIn).filter(Boolean).sort()[0];
+    const checkOut = dailyLogs.map(item => item.checkOut).filter(Boolean).sort().pop();
+    if (!checkIn || !checkOut) continue; // Thiếu check-in hoặc check-out → không tính
+    const ciMinutes = minutesFromTime(checkIn);
+    const coMinutes = minutesFromTime(checkOut);
+    const shiftEnd = minutesFromTime(dailyLogs[0].shiftEnd || cfg.shiftEnd || "17:00");
+    const fullDayCoThreshold = shiftEnd - 60; // Check-out trong vòng 1h trước tan ca
+    const halfDayCoThreshold = 11 * 60; // Check-out sau 11h
+    const morningCiThreshold = 12 * 60; // Check-in trước 12h mới tính buổi sáng
+    if (ciMinutes < morningCiThreshold && coMinutes >= fullDayCoThreshold) {
+      // Đi làm buổi sáng + về đúng giờ tan ca (hoặc trong vòng 1h trước tan ca) → 1 ngày
+      attendanceDayCount += 1;
+    } else if (coMinutes >= halfDayCoThreshold) {
+      // Còn lại nếu check-out sau 11h → 0.5 ngày
+      attendanceDayCount += 0.5;
+    }
+    // Các trường hợp khác → 0 ngày
+  }
+  const paidHolidayDates = (db.paidHolidays || []).filter(h => String(h.date || "").startsWith(month)).map(h => h.date);
+  const paidHolidayDays = paidHolidayDates.filter(d => !attendanceDays.has(d) && cfg.workDays.includes(new Date(d + "T00:00:00").getDay())).length;
   const payrollPaidDays = attendanceDayCount + paidLeaveDays + paidHolidayDays;
   const shiftHours = hoursBetween(cfg.shiftStart, cfg.shiftEnd);
   const totalHours = completed.reduce((sum, item) => sum + Number(item.totalHours || hoursBetween(item.checkIn, item.checkOut)), 0);
@@ -1868,13 +1888,13 @@ function calculatePayrollForEmployee(db, employeeId, month) {
   const nightShiftHours = nightShiftBreakdown.nightShiftHours;
   const nightShiftPay = nightShiftBreakdown.nightShiftPay;
   baseEarned = Math.max(0, baseEarned);
-  const allowanceParts = payrollAllowanceParts(cfg, {}, workDays, payrollPaidDays);
+  const allowanceParts = payrollAllowanceParts(cfg, {}, requiredDays, payrollPaidDays);
   const allowance = allowanceParts.total;
   const kpiAmount = cfg.kpiAmount;
   const bonus = cfg.bonusAmount;
   const commission = cfg.commissionAmount;
   const gross = baseEarned + kpiAmount + allowance + bonus + commission + overtimePay + nightShiftPay;
-  const attendanceDeduction = lateMinutes * cfg.lateDeductPerMin + earlyLeaveMinutes * cfg.lateDeductPerMin + absentDays * cfg.absentDeduct + unpaidApprovedLeaveDays * cfg.absentDeduct;
+  const attendanceDeduction = lateMinutes * cfg.lateDeductPerMin + earlyLeaveMinutes * cfg.lateDeductPerMin;
   const insuranceParts = payrollInsurance(cfg, { month });
   const insurance = insuranceParts.employeeInsurance;
   const employerInsurance = insuranceParts.employerInsurance;
@@ -2460,7 +2480,8 @@ async function handleApi(req, res) {
     });
   }
 
-  if (!(req.method === "POST" && pathname === "/api/login") && !tokenUser) {
+  const publicEndpoints = ["/api/login", "/api/employees/activation-status", "/api/employees/first-password"];
+  if (!(req.method === "POST" && publicEndpoints.includes(pathname)) && !tokenUser) {
     return send(res, 401, { error: "Vui lòng đăng nhập để sử dụng hệ thống." });
   }
 
@@ -2644,16 +2665,27 @@ async function handleApi(req, res) {
     if (pathname === "/api/evaluation-cycles") {
       if (!hasRole(tokenUser, ["hr_admin", "hr_staff", "director"])) return send(res, 403, { error: "Bạn không có quyền tạo đợt đánh giá." });
       const month = body.month || new Date().toISOString().slice(0, 7);
-      if ((db.evaluationCycles || []).find(c => c.month === month)) return send(res, 400, { error: "Đợt đánh giá cho tháng này đã tồn tại." });
-      
-      const cycle = { id: idFor("EVC"), month, status: "OPEN", createdAt: new Date().toISOString() };
-      db.evaluationCycles.unshift(cycle);
-      
-      // Auto generate evaluations for all active employees
+      let cycle = (db.evaluationCycles || []).find(c => c.month === month);
+      const isNewCycle = !cycle;
+      if (!cycle) {
+        cycle = { id: idFor("EVC"), month, status: "OPEN", createdAt: new Date().toISOString() };
+        if (!db.evaluationCycles) db.evaluationCycles = [];
+        db.evaluationCycles.unshift(cycle);
+      }
+
+      // Auto generate evaluations for all active employees (idempotent: skip NV đã có phiếu tháng này)
+      let created = 0;
+      let alreadyHad = 0;
+      const skippedEmployees = [];
       for (const emp of db.employees) {
         if (emp.status === "Đã nghỉ việc") continue;
-        if (!emp.jobChecklist || emp.jobChecklist.length === 0) continue; // No checklist, no evaluation
-        
+        if (!emp.jobChecklist || emp.jobChecklist.length === 0) {
+          skippedEmployees.push({ code: emp.code, fullName: emp.fullName, departmentId: emp.departmentId });
+          continue;
+        }
+        const exists = (db.performanceEvaluations || []).find(e => e.employeeId === emp.id && e.month === month);
+        if (exists) { alreadyHad++; continue; }
+
         db.performanceEvaluations.unshift({
           id: idFor("PEV"),
           employeeId: emp.id,
@@ -2668,11 +2700,12 @@ async function handleApi(req, res) {
           managerId: null,
           createdAt: new Date().toISOString()
         });
+        created++;
       }
-      
-      db.auditLogs.unshift({ id: idFor("LOG"), action: "EVALUATION_CYCLE_CREATED", actorId: tokenUser?.id, actorRole: tokenUser?.role, createdAt: new Date().toISOString() });
+
+      db.auditLogs.unshift({ id: idFor("LOG"), action: isNewCycle ? "EVALUATION_CYCLE_CREATED" : "EVALUATION_CYCLE_TOPUP", actorId: tokenUser?.id, actorRole: tokenUser?.role, createdAt: new Date().toISOString() });
       await writeDb(db);
-      return send(res, 200, { success: true, cycle });
+      return send(res, 200, { success: true, cycle, isNewCycle, created, alreadyHad, skipped: skippedEmployees.length, skippedEmployees });
     }
     
     if (pathname === "/api/evaluation-single") {
@@ -2950,9 +2983,6 @@ async function handleApi(req, res) {
           employee.deviceFingerprint = deviceId;
           employee.deviceRegisteredAt = new Date().toISOString();
         }
-        if (!body.selfieDataUrl) {
-          return send(res, 422, { error: "Vui lòng chụp ảnh selfie để chấm công." });
-        }
       }
 
       // --- Chống chấm dùm: Kiểm tra Device ID và trạng thái trong ngày ---
@@ -2973,23 +3003,17 @@ async function handleApi(req, res) {
         }
 
         if (action === "checkout") {
-          const checkinLog = todayLogs.find((l) => l.checkIn && l.employeeId === employee.id);
+          const checkinLog = todayLogs.find((l) => l.checkIn && l.employeeId === employee.id)
+            || latestDb.attendanceLogs.find((l) => l.date === today && l.employeeId === employee.id && l.checkIn);
           if (!checkinLog) {
             return send(res, 400, { error: "Bạn chưa check-in hôm nay. Vui lòng check-in trước khi check-out." });
           }
           if (checkinLog.checkOut) {
-            return send(res, 409, { error: `Thiết bị này đã check-out hôm nay lúc ${checkinLog.checkOut}. Mỗi thiết bị chỉ được check-out 1 lần/ngày.` });
+            return send(res, 409, { error: `Bạn đã check-out hôm nay lúc ${checkinLog.checkOut}.` });
           }
-          const selfieUrl = wifiPortal ? saveAttendanceSelfie(body, employee, "checkout") : "";
-          // Cập nhật check-out vào bản ghi check-in hiện có
           checkinLog.checkOut = eventTime;
           checkinLog.checkoutIp = ip;
           checkinLog.checkoutAt = new Date().toISOString();
-          if (selfieUrl) {
-            checkinLog.checkOutSelfieUrl = selfieUrl;
-            checkinLog.checkOutSelfieAt = new Date().toISOString();
-            checkinLog.checkOutSelfieIp = ip;
-          }
           checkinLog.isEarlyLeave = eligibility.isEarlyLeave || false;
           checkinLog.earlyLeaveMinutes = eligibility.earlyLeaveMinutes || 0;
           checkinLog.totalHours = hoursBetween(checkinLog.checkIn, checkinLog.checkOut);
@@ -3000,7 +3024,30 @@ async function handleApi(req, res) {
         }
       }
 
+      const isManual = !wifiPortal;
       const employeeTodayLogs = latestDb.attendanceLogs.filter((l) => l.date === today && l.employeeId === employee.id);
+
+      if (isManual && employeeTodayLogs.length > 0) {
+        const existing = employeeTodayLogs[0];
+        if (body.checkIn) existing.checkIn = body.checkIn;
+        if (body.checkOut) {
+          existing.checkOut = body.checkOut;
+          existing.checkoutIp = ip;
+          existing.checkoutAt = new Date().toISOString();
+          const coTime = minutesFromTime(body.checkOut);
+          const shiftEnd = minutesFromTime(employee.shiftEnd || "17:00");
+          existing.isEarlyLeave = coTime < shiftEnd;
+          existing.earlyLeaveMinutes = Math.max(0, shiftEnd - coTime);
+          existing.totalHours = hoursBetween(existing.checkIn, existing.checkOut);
+          existing.overtimeHours = Math.max(0, existing.totalHours - hoursBetween(employee.shiftStart || "08:00", employee.shiftEnd || "17:00"));
+        }
+        if (body.note) existing.note = body.note;
+        existing.mode = body.mode || existing.mode;
+        latestDb.auditLogs.unshift({ id: idFor("LOG"), action: "MANUAL_UPDATE_ATTENDANCE", targetId: existing.id, createdAt: new Date().toISOString() });
+        await writeDb(latestDb);
+        return send(res, 200, { ...existing, success: true });
+      }
+
       if (action === "checkin" && employeeTodayLogs.some((l) => l.checkIn)) {
         return send(res, 409, { error: "Hôm nay bạn đã check-in rồi." });
       }
@@ -3008,15 +3055,9 @@ async function handleApi(req, res) {
         const checkinLog = employeeTodayLogs.find((l) => l.checkIn);
         if (!checkinLog) return send(res, 400, { error: "Bạn chưa check-in hôm nay. Vui lòng check-in trước khi check-out." });
         if (checkinLog.checkOut) return send(res, 409, { error: "Hôm nay bạn đã check-out rồi." });
-        const selfieUrl = wifiPortal ? saveAttendanceSelfie(body, employee, "checkout") : "";
         checkinLog.checkOut = eventTime;
         checkinLog.checkoutIp = ip;
         checkinLog.checkoutAt = new Date().toISOString();
-        if (selfieUrl) {
-          checkinLog.checkOutSelfieUrl = selfieUrl;
-          checkinLog.checkOutSelfieAt = new Date().toISOString();
-          checkinLog.checkOutSelfieIp = ip;
-        }
         checkinLog.isEarlyLeave = eligibility.isEarlyLeave || false;
         checkinLog.earlyLeaveMinutes = eligibility.earlyLeaveMinutes || 0;
         checkinLog.totalHours = hoursBetween(checkinLog.checkIn, checkinLog.checkOut);
@@ -3027,14 +3068,8 @@ async function handleApi(req, res) {
       }
 
       const validNetwork = latestDb.companyNetworks.find((net) => normalizeIp(net.ip) === normalizeIp(ip));
-      const selfieUrl = wifiPortal ? saveAttendanceSelfie(body, employee, "checkin") : "";
       const { selfieDataUrl, ...attendanceBody } = body;
       const attendance = { ...attendanceBody, id: idFor("A"), employeeId: employee.id, date: today, deviceId, fingerprint: deviceId, gpsDistanceMeters: 0, clientIp: ip, networkName: validNetwork?.name || "", mode: wifiPortal ? "Chấm công Wifi" : body.mode || "Trưởng phòng nhập thủ công", checkIn: eventTime, checkOut: "", isLate: eligibility.isLate || false, lateMinutes: eligibility.lateMinutes || 0, isEarlyLeave: false, earlyLeaveMinutes: 0, shiftStart: employee.shiftStart || "08:00", shiftEnd: employee.shiftEnd || "17:00", salaryType: employee.salaryType || "monthly", createdAt: new Date().toISOString() };
-      if (selfieUrl) {
-        attendance.checkInSelfieUrl = selfieUrl;
-        attendance.checkInSelfieAt = new Date().toISOString();
-        attendance.checkInSelfieIp = ip;
-      }
       latestDb.attendanceLogs.unshift(attendance);
 
       if (attendance.lateMinutes > 0) {
@@ -3042,7 +3077,7 @@ async function handleApi(req, res) {
           type: "Đi trễ",
           severity: "MEDIUM",
           employeeId: attendance.employeeId,
-          title: "Chấm công quá trễ",
+          title: "Chấm công trễ",
           detail: `${employee?.fullName || "Nhân viên"} check-in lúc ${attendance.checkIn}, muộn ${attendance.lateMinutes} phút theo ca cá nhân ${attendance.shiftStart}.`,
         });
       }
@@ -3165,6 +3200,7 @@ async function handleApi(req, res) {
       
       const month = String(body.date || new Date().toISOString().slice(0, 10)).slice(0, 7);
       
+      const isManagerEmployee = employee.systemRole === "manager";
       const item = {
         ...body,
         reason,
@@ -3174,7 +3210,7 @@ async function handleApi(req, res) {
         month,
         managerId: manager.id,
         managerName: manager.fullName,
-        status: "SUBMITTED",
+        status: isManagerEmployee ? "PENDING_DIRECTOR" : "SUBMITTED",
         managerApprovalStatus: "pending",
         directorApprovalStatus: "pending",
         hrConfirmationStatus: "pending",
@@ -3210,9 +3246,7 @@ async function handleApi(req, res) {
       const start = minutesFromTime(body.startTime);
       let end = minutesFromTime(body.endTime);
       if (end <= start) end += 24 * 60;
-      const earliestStart = 18 * 60;
-      const validStep = [0, 30].includes(start % 60) && [0, 30].includes(end % 60);
-      if (start < earliestStart || end > 24 * 60 || !validStep) return send(res, 422, { error: "Giờ tăng ca chỉ chọn từ 18:00 đến 00:00, mỗi bước 30 phút." });
+      if (end - start > 24 * 60) return send(res, 422, { error: "Thời gian tăng ca không hợp lệ." });
       const breakMinutes = Math.max(0, Number(body.breakMinutes || 0));
       const grossOvertimeHours = Math.max((end - start) / 60, 0);
       const hours = Math.max(0, Number((grossOvertimeHours - breakMinutes / 60).toFixed(2)));
@@ -3238,7 +3272,7 @@ async function handleApi(req, res) {
         monthlyHoursBefore,
         monthlyHoursAfter,
         overMonthlyLimit: monthlyHoursAfter > 40,
-        status: "SUBMITTED",
+        status: employee.systemRole === "manager" ? "PENDING_DIRECTOR" : "SUBMITTED",
         managerApprovalStatus: "pending",
         directorApprovalStatus: "pending",
         hrConfirmationStatus: "pending",
@@ -3313,6 +3347,20 @@ async function handleApi(req, res) {
         createdAt: new Date().toISOString(),
       });
       db.auditLogs.unshift({ id: idFor("LOG"), action: "CREATE_leaveRequests", targetId: item.id, createdAt: new Date().toISOString() });
+      await writeDb(db);
+      return send(res, 201, item);
+    }
+    if (pathname === "/api/company-networks") {
+      if (!hasRole(tokenUser, ["hr_admin", "hr_staff"])) return send(res, 403, { error: "Bạn không có quyền cấu hình IP WiFi." });
+      const name = String(body.name || "").trim();
+      const ip = String(body.ip || "").trim();
+      if (!name || !ip) return send(res, 422, { error: "Vui lòng nhập đủ tên WiFi và địa chỉ IP." });
+      if (!/^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/.test(ip)) return send(res, 422, { error: "Địa chỉ IP không hợp lệ." });
+      db.companyNetworks = db.companyNetworks || [];
+      if (db.companyNetworks.some((n) => n.ip === ip)) return send(res, 409, { error: "IP này đã có trong danh sách." });
+      const item = { id: idFor("NET"), name, ip };
+      db.companyNetworks.push(item);
+      db.auditLogs.unshift({ id: idFor("LOG"), action: "ADD_COMPANY_NETWORK", targetId: item.id, note: ip, createdAt: new Date().toISOString() });
       await writeDb(db);
       return send(res, 201, item);
     }
@@ -3665,6 +3713,19 @@ async function handleApi(req, res) {
     await writeDb(db);
     return send(res, 200, item);
   }
+  if (req.method === "PUT" && pathname === "/api/payroll/paid-holidays") {
+    if (!canRunPayroll(tokenUser)) return send(res, 403, { error: "Bạn không có quyền cấu hình ngày nghỉ hưởng lương." });
+    const body = await parseBody(req);
+    const month = body.month;
+    if (!month) return send(res, 422, { error: "Thiếu tháng áp dụng." });
+    db.paidHolidays = db.paidHolidays || [];
+    db.paidHolidays = db.paidHolidays.filter(h => !h.date?.startsWith(month));
+    const holidays = (body.holidays || []).map(h => ({ date: h.date, name: h.name || "" }));
+    db.paidHolidays.push(...holidays);
+    db.auditLogs.unshift({ id: idFor("LOG"), action: "UPDATE_PAID_HOLIDAYS", targetId: month, createdAt: new Date().toISOString() });
+    await writeDb(db);
+    return send(res, 200, { success: true, count: holidays.length });
+  }
   if (req.method === "PUT" && pathname.startsWith("/api/payroll/")) {
     const [, , , id, action] = pathname.split("/");
     const body = await parseBody(req);
@@ -3732,7 +3793,7 @@ async function handleApi(req, res) {
   }
   if (req.method === "PUT" && pathname.startsWith("/api/employees/") && pathname.endsWith("/reset-device")) {
     const [, , , id] = pathname.split("/");
-    if (!isSystemAdmin(tokenUser)) return send(res, 403, { error: "Chỉ tài khoản Admin HR hệ thống được reset thiết bị chấm công." });
+    if (!canManageEmployees(tokenUser)) return send(res, 403, { error: "Chỉ Admin HR/Nhân sự được reset thiết bị chấm công." });
     const employee = db.employees.find((entry) => entry.id === id);
     if (!employee) return send(res, 404, { error: "Không tìm thấy nhân viên." });
     employee.deviceFingerprint = "";
@@ -3742,8 +3803,10 @@ async function handleApi(req, res) {
     return send(res, 200, { success: true, employeeId: id });
   }
   if (req.method === "PUT" && /^\/api\/device-requests\/[^/]+\/(approve|reject)$/.test(pathname)) {
-    if (!isSystemAdmin(tokenUser)) return send(res, 403, { error: "Chỉ Admin HR được duyệt thiết bị chấm công." });
-    const [, , id, action] = pathname.split("/");
+    if (!canManageEmployees(tokenUser)) return send(res, 403, { error: "Chỉ Admin HR được duyệt thiết bị chấm công." });
+    const parts = pathname.split("/");
+    const id = parts[3];
+    const action = parts[4];
     const item = (db.deviceRequests || []).find((entry) => entry.id === id);
     if (!item) return send(res, 404, { error: "Không tìm thấy yêu cầu thiết bị." });
     if (item.status !== "PENDING") return send(res, 409, { error: "Yêu cầu thiết bị này đã được xử lý." });
@@ -3765,7 +3828,7 @@ async function handleApi(req, res) {
     const [, , , id] = pathname.split("/");
     const body = await parseBody(req);
     if (!canManageEmployees(tokenUser)) return send(res, 403, { error: "Bạn không có quyền cập nhật hồ sơ nhân viên." });
-    const employee = db.employees.find((entry) => entry.id === id);
+    const employee = db.employees.find((entry) => entry.id === id || entry.code === id);
     if (!employee) return send(res, 404, { error: "Không tìm thấy nhân viên." });
     const normalized = normalizeEmployeePayload({ ...employee, ...body, id: employee.id, code: employee.code });
     Object.assign(employee, normalized, {
@@ -3780,7 +3843,7 @@ async function handleApi(req, res) {
   }
   if (req.method === "POST" && pathname.startsWith("/api/employees/") && pathname.endsWith("/contract-scan")) {
     const [, , , id] = pathname.split("/");
-    if (!isSystemAdmin(tokenUser)) return send(res, 403, { error: "Chỉ tài khoản Admin HR hệ thống được upload file scan hợp đồng." });
+    if (!canManageEmployees(tokenUser)) return send(res, 403, { error: "Chỉ Admin HR/Nhân sự được upload file scan hợp đồng." });
     const employee = db.employees.find((entry) => entry.id === id);
     if (!employee) return send(res, 404, { error: "Không tìm thấy nhân viên." });
     const parts = await parseMultipart(req);
@@ -3804,7 +3867,7 @@ async function handleApi(req, res) {
   }
   if (req.method === "PUT" && pathname.startsWith("/api/employees/") && pathname.endsWith("/contract")) {
     const [, , , id] = pathname.split("/");
-    if (!isSystemAdmin(tokenUser)) return send(res, 403, { error: "Chỉ tài khoản Admin HR hệ thống được làm hợp đồng cho nhân viên." });
+    if (!canManageEmployees(tokenUser)) return send(res, 403, { error: "Chỉ Admin HR/Nhân sự được làm hợp đồng cho nhân viên." });
     const employee = db.employees.find((entry) => entry.id === id);
     if (!employee) return send(res, 404, { error: "Không tìm thấy nhân viên." });
     db.employeeContracts
@@ -3831,7 +3894,7 @@ async function handleApi(req, res) {
   if (req.method === "PUT" && pathname.startsWith("/api/employees/") && pathname.endsWith("/password")) {
     const [, , , id] = pathname.split("/");
     const body = await parseBody(req);
-    if (!isSystemAdmin(tokenUser)) return send(res, 403, { error: "Chỉ tài khoản Admin HR hệ thống được đặt mật khẩu nhân viên." });
+    if (!canManageEmployees(tokenUser)) return send(res, 403, { error: "Chỉ Admin HR/Nhân sự được đặt mật khẩu nhân viên." });
     const employee = db.employees.find((entry) => entry.id === id);
     if (!employee) return send(res, 404, { error: "Không tìm thấy nhân viên." });
     const password = String(body.password || "").trim();
@@ -3846,7 +3909,7 @@ async function handleApi(req, res) {
   if (req.method === "PUT" && pathname.startsWith("/api/employees/") && pathname.endsWith("/reset-password")) {
     const parts = pathname.split("/");
     const id = parts[parts.length - 2];
-    if (!isSystemAdmin(tokenUser)) return send(res, 403, { error: "Chỉ tài khoản Admin HR hệ thống được reset mật khẩu nhân viên." });
+    if (!canManageEmployees(tokenUser)) return send(res, 403, { error: "Chỉ Admin HR/Nhân sự được reset mật khẩu nhân viên." });
     const employee = db.employees.find((entry) => entry.id === id);
     if (!employee) return send(res, 404, { error: "Không tìm thấy nhân viên." });
     // Xóa mật khẩu → nhân viên sẽ được yêu cầu nhập mật khẩu lần đầu khi đăng nhập lại
@@ -3860,7 +3923,7 @@ async function handleApi(req, res) {
   if (req.method === "PUT" && pathname.startsWith("/api/employees/") && pathname.endsWith("/status")) {
     const [, , , id] = pathname.split("/");
     const body = await parseBody(req);
-    if (!isSystemAdmin(tokenUser)) return send(res, 403, { error: "Chỉ tài khoản Admin HR hệ thống được đổi trạng thái nhân viên." });
+    if (!canManageEmployees(tokenUser)) return send(res, 403, { error: "Chỉ Admin HR/Nhân sự được đổi trạng thái nhân viên." });
     const employee = db.employees.find((entry) => entry.id === id);
     if (!employee) return send(res, 404, { error: "Không tìm thấy nhân viên." });
     employee.status = body.status || employee.status;
@@ -3875,7 +3938,7 @@ async function handleApi(req, res) {
   if (req.method === "PUT" && pathname.startsWith("/api/employees/") && pathname.endsWith("/role")) {
     const [, , , id] = pathname.split("/");
     const body = await parseBody(req);
-    if (!isSystemAdmin(tokenUser)) return send(res, 403, { error: "Chỉ tài khoản Admin HR hệ thống được đổi phân quyền phần mềm." });
+    if (!canManageEmployees(tokenUser)) return send(res, 403, { error: "Chỉ Admin HR/Nhân sự được đổi phân quyền phần mềm." });
     const allowedRoles = new Set(["employee", "manager", "deputy_manager", "hr_staff", "hr_admin", "director"]);
     if (!allowedRoles.has(body.systemRole)) return send(res, 422, { error: "Phân quyền phần mềm không hợp lệ." });
     const employee = db.employees.find((entry) => entry.id === id);
@@ -3908,65 +3971,30 @@ async function handleApi(req, res) {
     await writeDb(db);
     return send(res, 200, adjustment);
   }
-  if (req.method === "GET" && pathname === "/api/chat") {
-    if (!tokenUser) return send(res, 401, { error: "Chưa đăng nhập." });
-    db.messages = (db.messages || []).filter(msg => (Date.now() - new Date(msg.createdAt).getTime()) < 3 * 24 * 60 * 60 * 1000);
-    const isAdmin = ["hr_admin", "hr_staff", "director"].includes(tokenUser.role);
-    const receiverId = url.searchParams.get("receiver_id") || "";
-    let messages = [];
-    if (isAdmin) {
-      if (receiverId) {
-        messages = db.messages.filter(m => (m.senderId === "admin" && m.receiverId === receiverId) || (m.senderId === receiverId && m.receiverId === "admin"));
-      } else {
-        messages = db.messages.filter(m => m.receiverId === "admin" || m.senderId === "admin");
-      }
-    } else {
-      messages = db.messages.filter(m => (m.senderId === tokenUser.id && m.receiverId === "admin") || (m.senderId === "admin" && m.receiverId === tokenUser.id));
-    }
-    messages.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-    await writeDb(db);
-    return send(res, 200, { messages });
-  }
-
-  if (req.method === "POST" && pathname === "/api/chat") {
-    if (!tokenUser) return send(res, 401, { error: "Chưa đăng nhập." });
+  if (req.method === "PUT" && pathname.startsWith("/api/employees/") && pathname.split("/").length === 4) {
+    const [, , , id] = pathname.split("/");
+    if (!hasRole(tokenUser, ["hr_admin", "hr_staff"])) return send(res, 403, { error: "Bạn không có quyền cập nhật hồ sơ nhân viên." });
     const body = await parseBody(req);
-    const isAdmin = ["hr_admin", "hr_staff", "director"].includes(tokenUser.role);
-    let receiverId = body.receiver_id || "";
-    const content = (body.content || "").trim();
-    if (!content) return send(res, 422, { error: "Nội dung trống" });
-    if (!isAdmin) receiverId = "admin";
-    const msg = {
-      id: "MSG" + Math.random().toString(36).substr(2, 9),
-      senderId: isAdmin ? "admin" : tokenUser.id,
-      receiverId,
-      content,
-      createdAt: new Date().toISOString(),
-      isRead: false
-    };
-    db.messages = db.messages || [];
-    db.messages.push(msg);
-    await writeDb(db);
-    return send(res, 200, { success: true, id: msg.id });
-  }
-
-  if (req.method === "POST" && pathname === "/api/chat/read") {
-    if (!tokenUser) return send(res, 401, { error: "Chưa đăng nhập." });
-    const body = await parseBody(req);
-    const isAdmin = ["hr_admin", "hr_staff", "director"].includes(tokenUser.role);
-    let senderId = body.sender_id || "";
-    if (!isAdmin) senderId = "admin";
-    // Khi admin đọc tin: sender là nhân viên, receiver là "admin"
-    // Khi nhân viên đọc tin: sender là "admin", receiver là ID nhân viên
-    const receiverId = isAdmin ? "admin" : tokenUser.id;
-    db.messages = db.messages || [];
-    db.messages.forEach(m => {
-      if (m.senderId === senderId && m.receiverId === receiverId && !m.isRead) m.isRead = true;
+    const employee = db.employees.find((entry) => entry.id === id || entry.code === id);
+    if (!employee) return send(res, 404, { error: "Không tìm thấy nhân viên." });
+    const protectedKeys = new Set(["id", "code", "password", "hashedPassword", "deviceFingerprint", "deviceRegisteredAt"]);
+    Object.keys(body).forEach((key) => {
+      if (protectedKeys.has(key)) return;
+      if (body[key] === undefined) return;
+      employee[key] = body[key];
     });
+    db.auditLogs.unshift({ id: idFor("LOG"), action: "UPDATE_EMPLOYEE", targetId: id, createdAt: new Date().toISOString() });
+    await writeDb(db);
+    return send(res, 200, employee);
+  }
+  if (req.method === "DELETE" && pathname.startsWith("/api/company-networks/")) {
+    if (!hasRole(tokenUser, ["hr_admin", "hr_staff"])) return send(res, 403, { error: "Bạn không có quyền xóa IP WiFi." });
+    const [, , , id] = pathname.split("/");
+    db.companyNetworks = (db.companyNetworks || []).filter((n) => n.id !== id);
+    db.auditLogs.unshift({ id: idFor("LOG"), action: "DELETE_COMPANY_NETWORK", targetId: id, createdAt: new Date().toISOString() });
     await writeDb(db);
     return send(res, 200, { success: true });
   }
-
   return send(res, 404, { error: "API not found" });
 }
 

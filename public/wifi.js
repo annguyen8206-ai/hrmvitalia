@@ -13,7 +13,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const captureSelfieBtn = document.getElementById("captureSelfieBtn");
   const cancelSelfieBtn = document.getElementById("cancelSelfieBtn");
   const isLocalhost = ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
-  const usePhpApi = !isLocalhost;
+  const usePhpApi = false;
   let activeSelfieStream = null;
   const dailyAttendanceMessages = {
     1: { in: "Hồ sơ làm lại cuộc đời đã được duyệt! Khởi đầu tháng mới bùng nổ nhé!", out: "Một ngày khởi đầu hoàn hảo! Về nhà tự thưởng một bữa thật ngon thôi!" },
@@ -469,15 +469,6 @@ document.addEventListener("DOMContentLoaded", () => {
       const preflight = parseJsonResponse(preflightRes, preflightText);
       if (!preflightRes.ok) throw new Error(preflight.error || "Không đủ điều kiện chấm công.");
 
-      const clientInfo = {
-        serverTime: preflight.serverTime || new Date().toISOString(),
-        clientIp: preflight.clientIp || "server ghi nhận",
-      };
-      const selfieDataUrl = await captureSelfie(action, current, clientInfo);
-      payload.selfieDataUrl = selfieDataUrl;
-      payload.selfieServerTime = clientInfo.serverTime;
-      payload.selfieClientIp = clientInfo.clientIp;
-
       const { response: res, text: attendanceText } = await fetchTextWithFallback("/api/attendance", {
         method: "POST",
         headers: {
@@ -488,7 +479,7 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       const data = parseJsonResponse(res, attendanceText);
       if (!res.ok) throw new Error(data.error || "Không thể chấm công.");
-      showStatus(`${actionLabel(action)} thành công lúc ${data.time}. ${dailyAttendanceMessage(action, clientInfo.serverTime)}`, "success");
+      showStatus(`${actionLabel(action)} thành công lúc ${data.time}. ${dailyAttendanceMessage(action, preflight.serverTime)}`, "success");
     } catch (error) {
       showStatus(error.message, "error");
     } finally {

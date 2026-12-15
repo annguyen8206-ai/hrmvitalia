@@ -2834,6 +2834,50 @@ async function handleApi(req, res) {
       await writeDb(db);
       return send(res, 200, { success: true, evaluation });
     }
+
+    if (pathname === "/api/performance-evaluations/refresh-checklist") {
+      if (!hasRole(tokenUser, ["hr_admin", "hr_staff", "director"])) {
+        return send(res, 403, { error: "Chỉ HR/Director được làm mới phiếu đánh giá." });
+      }
+      const { evaluationId } = body;
+      const evaluation = db.performanceEvaluations.find(e => e.id === evaluationId);
+      if (!evaluation) return send(res, 404, { error: "Không tìm thấy phiếu đánh giá." });
+      if (evaluation.status === "COMPLETED") {
+        return send(res, 400, { error: "Phiếu đã hoàn tất, không thể làm mới. Vui lòng tạo đợt mới." });
+      }
+      const emp = db.employees.find(x => x.id === evaluation.employeeId);
+      if (!emp) return send(res, 404, { error: "Không tìm thấy nhân viên của phiếu." });
+      if (!emp.jobChecklist || emp.jobChecklist.length === 0) {
+        return send(res, 400, { error: "Nhân viên này chưa có checklist công việc. Hãy cập nhật ở hồ sơ trước." });
+      }
+
+      evaluation.checklistScores = emp.jobChecklist.map(t => ({
+        taskId: t.id,
+        taskName: t.task,
+        weight: Number(t.weight) || 0,
+        employeeScore: 0,
+        managerScore: 0
+      }));
+      evaluation.employeeTotalScore = 0;
+      evaluation.managerTotalScore = 0;
+      evaluation.finalScore = 0;
+      evaluation.systemRemark = "";
+      evaluation.managerId = null;
+      evaluation.status = "PENDING_EMPLOYEE";
+      evaluation.updatedAt = new Date().toISOString();
+
+      db.auditLogs.unshift({
+        id: idFor("LOG"),
+        action: "EVALUATION_CHECKLIST_REFRESHED",
+        targetId: evaluation.id,
+        actorId: tokenUser?.id,
+        actorRole: tokenUser?.role,
+        createdAt: new Date().toISOString()
+      });
+      await writeDb(db);
+      return send(res, 200, { success: true, evaluation });
+    }
+
     if (pathname === "/api/employees/reset-annual-leave" && req.method === "POST") {
       if (!canManageEmployees(tokenUser)) return send(res, 403, { error: "Bạn không có quyền reset phép năm." });
       let count = 0;

@@ -949,13 +949,16 @@
               <p>Điểm Tổng kết (QL 70% / NV 30%): <strong id="evalResFinal" style="color: var(--primary);">0</strong> / 10</p>
               <p>Hệ thống nhận xét: <strong id="evalResRemark" style="color: var(--primary);"></strong></p>
             </div>
-            <button class="primary" type="submit" id="submitEvaluationBtn" style="margin-top: 16px;">Nộp đánh giá</button>
+            <div style="display:flex; gap:8px; margin-top:16px; flex-wrap:wrap;">
+              <button class="primary" type="submit" id="submitEvaluationBtn">Nộp đánh giá</button>
+              <button class="ghost" type="button" id="refreshEvaluationChecklistBtn" style="display:none;">🔄 Làm mới theo checklist mới</button>
+            </div>
           </form>
         </section>
       </div>
     </div>
 
     <div id="toast" role="status"></div>
-    <script src="/app.js?v=20260714-eval-fix-v11"></script>
+    <script src="/app.js?v=20261215-refresh-checklist"></script>
   </body>
 </html>

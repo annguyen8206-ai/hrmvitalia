@@ -4240,8 +4240,32 @@ window.openEvaluationModal = function(id) {
   }
   
   $("#submitEvaluationBtn").style.display = canEvaluate ? "inline-block" : "none";
+
+  // HR/Director được làm mới phiếu theo checklist mới (khi phiếu chưa COMPLETED)
+  const refreshBtn = $("#refreshEvaluationChecklistBtn");
+  if (refreshBtn) {
+    const isHRRole = ["hr_admin", "hr_staff", "director"].includes(state.role);
+    const canRefresh = isHRRole && evaluation.status !== "COMPLETED";
+    refreshBtn.style.display = canRefresh ? "inline-block" : "none";
+    refreshBtn.dataset.evalId = evaluation.id;
+  }
+
   $("#evaluationModal").hidden = false;
 };
+
+$("#refreshEvaluationChecklistBtn") && $("#refreshEvaluationChecklistBtn").addEventListener("click", () => {
+  const evaluationId = $("#refreshEvaluationChecklistBtn").dataset.evalId;
+  if (!evaluationId) return;
+  if (!confirm("Làm mới phiếu đánh giá theo checklist công việc mới nhất của nhân viên?\n\n⚠️ Điểm NV & QL đã chấm sẽ bị xóa, phiếu quay lại trạng thái 'Chờ tự đánh giá'.")) return;
+  api("/api/performance-evaluations/refresh-checklist", {
+    method: "POST",
+    body: JSON.stringify({ evaluationId })
+  }).then(() => {
+    toast("Đã làm mới phiếu theo checklist mới");
+    $("#evaluationModal").hidden = true;
+    load().then(() => renderEvaluations());
+  }).catch(err => alert(err.message));
+});
 
 $("#closeEvaluationModal") && $("#closeEvaluationModal").addEventListener("click", () => {
   $("#evaluationModal").hidden = true;

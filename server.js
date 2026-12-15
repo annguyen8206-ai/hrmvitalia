@@ -215,6 +215,24 @@ function defaultEmployeeConfig(employee = {}) {
   };
 }
 
+// Đồng bộ checklist mới vào các phiếu đánh giá chưa hoàn thành (COMPLETED giữ nguyên).
+// Giữ điểm NV đã nhập nếu công việc trùng (theo taskId, rồi theo tên); phiếu chờ QL chấm quay về chờ NV tự đánh giá.
+function syncPendingEvaluations(db, employeeId, checklist) {
+  let synced = 0;
+  (db.performanceEvaluations || []).forEach((ev) => {
+    if (ev.employeeId !== employeeId) return;
+    if (ev.status !== "PENDING_EMPLOYEE" && ev.status !== "PENDING_MANAGER") return;
+    const old = ev.checklistScores || [];
+    ev.checklistScores = checklist.map((t) => {
+      const prev = old.find((o) => o.taskId === t.id) || old.find((o) => String(o.taskName || "").trim() === String(t.task || "").trim());
+      return { taskId: t.id || idFor("CHK"), taskName: t.task || "", weight: Number(t.weight) || 0, employeeScore: Number(prev?.employeeScore) || 0, managerScore: 0 };
+    });
+    Object.assign(ev, { status: "PENDING_EMPLOYEE", employeeTotalScore: 0, managerTotalScore: 0, finalScore: 0, systemRemark: "", updatedAt: new Date().toISOString() });
+    synced += 1;
+  });
+  return synced;
+}
+
 function normalizeEmployeePayload(body = {}) {
   const cfg = defaultEmployeeConfig(body);
   const levelRole = body.level === "Director" ? "director" : body.level === "Manager" ? "manager" : "employee";
@@ -2729,8 +2747,15 @@ async function handleApi(req, res) {
       
       // Check if already exists
       const existing = (db.performanceEvaluations || []).find(e => e.employeeId === employeeId && e.month === month);
-      if (existing) return send(res, 400, { error: "Nhân viên này đã có phiếu đánh giá trong tháng " + month });
-      
+      if (existing && !body.replace) {
+        return send(res, 409, { error: "Nhân viên này đã có phiếu đánh giá trong tháng " + month, code: "EVALUATION_EXISTS", existingStatus: existing.status, month });
+      }
+      if (existing) {
+        // HR xác nhận tạo lại: bỏ phiếu cũ (lưu bản sao vào audit log) và tạo phiếu mới theo checklist hiện tại
+        db.performanceEvaluations = db.performanceEvaluations.filter(e => e.id !== existing.id);
+        db.auditLogs.unshift({ id: idFor("LOG"), action: "EVALUATION_REPLACED", targetId: emp.id, actorId: tokenUser?.id, actorRole: tokenUser?.role, note: JSON.stringify(existing), createdAt: new Date().toISOString() });
+      }
+
       db.performanceEvaluations.unshift({
         id: idFor("PEV"),
         employeeId: emp.id,
@@ -3837,9 +3862,10 @@ async function handleApi(req, res) {
       createdAt: employee.createdAt,
       updatedAt: new Date().toISOString(),
     });
-    db.auditLogs.unshift({ id: idFor("LOG"), action: "UPDATE_EMPLOYEE", targetId: id, createdAt: new Date().toISOString() });
+    const syncedEvaluations = Array.isArray(body.jobChecklist) ? syncPendingEvaluations(db, employee.id, body.jobChecklist) : 0;
+    db.auditLogs.unshift({ id: idFor("LOG"), action: "UPDATE_EMPLOYEE", targetId: id, note: syncedEvaluations ? `syncedEvaluations=${syncedEvaluations}` : undefined, createdAt: new Date().toISOString() });
     await writeDb(db);
-    return send(res, 200, employee);
+    return send(res, 200, { ...employee, syncedEvaluations });
   }
   if (req.method === "POST" && pathname.startsWith("/api/employees/") && pathname.endsWith("/contract-scan")) {
     const [, , , id] = pathname.split("/");
@@ -3983,9 +4009,10 @@ async function handleApi(req, res) {
       if (body[key] === undefined) return;
       employee[key] = body[key];
     });
+    const syncedEvaluations = Array.isArray(body.jobChecklist) ? syncPendingEvaluations(db, employee.id, body.jobChecklist) : 0;
     db.auditLogs.unshift({ id: idFor("LOG"), action: "UPDATE_EMPLOYEE", targetId: id, createdAt: new Date().toISOString() });
     await writeDb(db);
-    return send(res, 200, employee);
+    return send(res, 200, { ...employee, syncedEvaluations });
   }
   if (req.method === "DELETE" && pathname.startsWith("/api/company-networks/")) {
     if (!hasRole(tokenUser, ["hr_admin", "hr_staff"])) return send(res, 403, { error: "Bạn không có quyền xóa IP WiFi." });

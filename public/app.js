@@ -3807,6 +3807,14 @@ function renderEvaluations() {
     trackingEval = allEvals.filter(e => canManageEmployee(e.employeeId) && e.employeeId !== myActorId);
   }
 
+  // Ô tìm kiếm + Xuất Excel: chỉ cho HR / Trưởng-Phó phòng
+  const evalSearchEl = document.getElementById("evaluationSearch");
+  const evalExportEl = document.getElementById("evaluationExportBtn");
+  if (evalSearchEl) evalSearchEl.style.display = canTrackEval ? "" : "none";
+  if (evalExportEl) evalExportEl.style.display = canTrackEval ? "" : "none";
+  trackingEval = filterEvaluationsBySearch(trackingEval, state.evaluationSearch);
+  state.evaluationExportRows = trackingEval;
+
   // Render "Phiếu đánh giá của tôi" - only show if actor has an employee record
   const mySection = document.getElementById("myEvaluationsTable");
   if (mySection) {
@@ -3855,7 +3863,7 @@ function renderEvaluations() {
               <td>${e.managerTotalScore ? e.managerTotalScore.toFixed(1) : '—'}</td>
               <td><button class="ghost" onclick="openEvaluationModal('${e.id}')">${e.status === 'PENDING_EMPLOYEE' ? 'Xem' : 'Chấm điểm'}</button></td>
             </tr>`;
-          }).join("") : '<tr><td colspan="6">Chưa có phiếu đánh giá nào trong phòng.</td></tr>'}
+          }).join("") : `<tr><td colspan="6">${(state.evaluationSearch || "").trim() ? "Không tìm thấy phiếu đánh giá phù hợp." : "Chưa có phiếu đánh giá nào trong phòng."}</td></tr>`}
         </tbody>
       `;
     } else {
@@ -3863,6 +3871,63 @@ function renderEvaluations() {
     }
   }
 }
+
+const EVAL_STATUS_LABEL = { PENDING_EMPLOYEE: "Chờ tự đánh giá", PENDING_MANAGER: "Chờ QL duyệt", COMPLETED: "Hoàn tất" };
+
+function evaluationEmployeeInfo(evaluation) {
+  const emp = (state.data.employees || []).find(em => em.id === evaluation.employeeId) || {};
+  const dept = (state.data.departments || []).find(d => d.id === emp.departmentId);
+  return { code: emp.code || "", name: emp.fullName || evaluation.employeeId || "", department: dept?.name || emp.departmentName || "" };
+}
+
+function normalizeSearchText(value) {
+  return String(value || "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase();
+}
+
+// Tìm theo tên, mã NV, phòng ban, tháng, trạng thái, xếp loại (không phân biệt dấu)
+function filterEvaluationsBySearch(list, keyword) {
+  const q = normalizeSearchText(keyword).trim();
+  if (!q) return list;
+  return list.filter(e => {
+    const info = evaluationEmployeeInfo(e);
+    const haystack = normalizeSearchText([info.code, info.name, info.department, e.month, EVAL_STATUS_LABEL[e.status] || e.status, e.systemRemark].join(" "));
+    return q.split(/\s+/).every(word => haystack.includes(word));
+  });
+}
+
+function exportEvaluationsExcel() {
+  const rows = state.evaluationExportRows || [];
+  if (!rows.length) return toast("Không có phiếu đánh giá nào để xuất.");
+  const esc = (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const num = (v) => (Number(v) ? Number(v).toFixed(1) : "");
+  const headers = ["STT", "Mã NV", "Họ tên", "Phòng ban", "Tháng", "Trạng thái", "Điểm NV (30%)", "Điểm QL (70%)", "Điểm tổng", "Xếp loại", "Chi tiết công việc (trọng số: NV / QL)"];
+  const sorted = [...rows].sort((a, b) => String(b.month).localeCompare(String(a.month)) || String(evaluationEmployeeInfo(a).code).localeCompare(String(evaluationEmployeeInfo(b).code), "vi", { numeric: true }));
+  const bodyHtml = sorted.map((e, i) => {
+    const info = evaluationEmployeeInfo(e);
+    const detail = (e.checklistScores || []).map(t => `${t.taskName} (${t.weight}%): ${t.employeeScore || "-"} / ${t.managerScore || "-"}`).join("; ");
+    const cells = [i + 1, info.code, info.name, info.department, e.month, EVAL_STATUS_LABEL[e.status] || e.status, num(e.employeeTotalScore), num(e.managerTotalScore), num(e.finalScore), e.systemRemark || "", detail];
+    return `<tr>${cells.map((c, idx) => `<td style="${[1, 4].includes(idx) ? "mso-number-format:'@'" : ""}">${esc(c)}</td>`).join("")}</tr>`;
+  }).join("");
+  const sheetName = "DanhGiaNangLuc";
+  const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+<head><meta charset="UTF-8"><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>${sheetName}</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]--></head>
+<body><table border="1" style="border-collapse:collapse"><thead><tr>${headers.map(h => `<th style="background:#0A3D3A;color:#fff;font-weight:bold">${esc(h)}</th>`).join("")}</tr></thead><tbody>${bodyHtml}</tbody></table></body></html>`;
+  const blob = new Blob(["﻿" + html], { type: "application/vnd.ms-excel;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `DanhGiaNangLuc_${new Date().toISOString().slice(0, 10)}.xls`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+$("#evaluationSearch") && $("#evaluationSearch").addEventListener("input", (event) => {
+  state.evaluationSearch = event.target.value || "";
+  renderEvaluations();
+});
+$("#evaluationExportBtn") && $("#evaluationExportBtn").addEventListener("click", () => exportEvaluationsExcel());
 
 function evalStatusBadge(status) {
   if (status === "PENDING_EMPLOYEE") return badge("Chờ tự đánh giá", "warn");

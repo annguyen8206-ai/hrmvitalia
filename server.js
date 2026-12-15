@@ -2813,7 +2813,17 @@ async function handleApi(req, res) {
       const { evaluationId, scores } = body;
       const evaluation = db.performanceEvaluations.find(e => e.id === evaluationId);
       if (!evaluation) return send(res, 404, { error: "Không tìm thấy phiếu đánh giá." });
-      if (!hasRole(tokenUser, ["hr_admin", "hr_staff", "manager", "director"])) return send(res, 403, { error: "Bạn không có quyền đánh giá." });
+      if (!hasRole(tokenUser, ["hr_admin", "hr_staff", "manager", "deputy_manager", "director"])) return send(res, 403, { error: "Bạn không có quyền đánh giá." });
+      // Chặn privilege escalation: manager/deputy_manager chỉ được chấm NV trong phòng ban mình quản lý (kể cả kiêm nhiệm).
+      // HR/Director đã được canAccessEmployee cho qua ở line 1141.
+      if (!canAccessEmployee(db, tokenUser, evaluation.employeeId)) {
+        return send(res, 403, { error: "Bạn không có quyền chấm điểm cho nhân viên ngoài phòng ban mình quản lý." });
+      }
+      // Chặn trưởng phòng/phó phòng tự chấm cho chính mình (phải do cấp trên chấm).
+      const actor = tokenEmployee(db, tokenUser);
+      if (actor && actor.id === evaluation.employeeId && !hasRole(tokenUser, ["hr_admin", "hr_staff", "director"])) {
+        return send(res, 403, { error: "Bạn không thể tự chấm điểm cấp quản lý cho chính mình." });
+      }
       
       let totalWeight = 0;
       let managerScoreTotal = 0;
@@ -2849,6 +2859,50 @@ async function handleApi(req, res) {
       await writeDb(db);
       return send(res, 200, { success: true, evaluation });
     }
+
+    if (pathname === "/api/performance-evaluations/refresh-checklist") {
+      if (!hasRole(tokenUser, ["hr_admin", "hr_staff", "director"])) {
+        return send(res, 403, { error: "Chỉ HR/Director được làm mới phiếu đánh giá." });
+      }
+      const { evaluationId } = body;
+      const evaluation = db.performanceEvaluations.find(e => e.id === evaluationId);
+      if (!evaluation) return send(res, 404, { error: "Không tìm thấy phiếu đánh giá." });
+      if (evaluation.status === "COMPLETED") {
+        return send(res, 400, { error: "Phiếu đã hoàn tất, không thể làm mới. Vui lòng tạo đợt mới." });
+      }
+      const emp = db.employees.find(x => x.id === evaluation.employeeId);
+      if (!emp) return send(res, 404, { error: "Không tìm thấy nhân viên của phiếu." });
+      if (!emp.jobChecklist || emp.jobChecklist.length === 0) {
+        return send(res, 400, { error: "Nhân viên này chưa có checklist công việc. Hãy cập nhật ở hồ sơ trước." });
+      }
+
+      evaluation.checklistScores = emp.jobChecklist.map(t => ({
+        taskId: t.id,
+        taskName: t.task,
+        weight: Number(t.weight) || 0,
+        employeeScore: 0,
+        managerScore: 0
+      }));
+      evaluation.employeeTotalScore = 0;
+      evaluation.managerTotalScore = 0;
+      evaluation.finalScore = 0;
+      evaluation.systemRemark = "";
+      evaluation.managerId = null;
+      evaluation.status = "PENDING_EMPLOYEE";
+      evaluation.updatedAt = new Date().toISOString();
+
+      db.auditLogs.unshift({
+        id: idFor("LOG"),
+        action: "EVALUATION_CHECKLIST_REFRESHED",
+        targetId: evaluation.id,
+        actorId: tokenUser?.id,
+        actorRole: tokenUser?.role,
+        createdAt: new Date().toISOString()
+      });
+      await writeDb(db);
+      return send(res, 200, { success: true, evaluation });
+    }
+
     if (pathname === "/api/employees/reset-annual-leave" && req.method === "POST") {
       if (!canManageEmployees(tokenUser)) return send(res, 403, { error: "Bạn không có quyền reset phép năm." });
       let count = 0;
@@ -3256,6 +3310,72 @@ async function handleApi(req, res) {
       
       await writeDb(db);
       return send(res, 201, item);
+    }
+    if (pathname === "/api/overtime-requests/bulk") {
+      // Duyệt/Từ chối nhiều đơn tăng ca cùng lúc (giảm thao tác cho TP/PP/BGĐ).
+      const { ids = [], action, note = "" } = body || {};
+      if (!Array.isArray(ids) || ids.length === 0) return send(res, 422, { error: "Danh sách đơn trống." });
+      if (!["approve", "reject"].includes(action)) return send(res, 422, { error: "Hành động không hợp lệ." });
+      if (action === "reject" && !String(note).trim()) return send(res, 422, { error: "Vui lòng nhập lý do từ chối." });
+      const actorId = tokenEmployee(db, tokenUser)?.id;
+      const canHrHandle = hasRole(tokenUser, ["hr_admin", "hr_staff"]);
+      const canDirectorHandle = tokenUser?.role === "director";
+      let successCount = 0;
+      const skipped = [];
+      for (const id of ids) {
+        const item = db.overtimeRequests.find((entry) => entry.id === id);
+        if (!item) { skipped.push({ id, reason: "không tồn tại" }); continue; }
+        if (item.employeeId === actorId) { skipped.push({ id, reason: "đơn của chính mình" }); continue; }
+        const hasManagerPermission = item.managerId ? (tokenUser.id === item.managerId) : canApproveForEmployee(db, tokenUser, item.employeeId);
+        const canManagerHandle = ["manager", "deputy_manager"].includes(tokenUser?.role) && hasManagerPermission;
+        const status = item.status || "";
+        if (!["SUBMITTED", "PENDING", "PENDING_MANAGER"].includes(status)) { skipped.push({ id, reason: "không ở bước chờ duyệt" }); continue; }
+        if (action === "approve") {
+          const submitter = db.employees.find((e) => e.id === item.employeeId);
+          const submitterIsManager = submitter?.systemRole === "manager";
+          if (canDirectorHandle && submitterIsManager) {
+            item.status = "DIRECTOR_APPROVED";
+            item.managerApprovalStatus = "approved";
+            item.managerApprovedAt = new Date().toISOString();
+            item.directorApprovalStatus = "approved";
+            item.directorApprovedAt = new Date().toISOString();
+          } else if (canManagerHandle || canHrHandle) {
+            item.managerApprovalStatus = "approved";
+            item.managerApprovedAt = new Date().toISOString();
+            if (item.overMonthlyLimit) {
+              item.status = "MANAGER_APPROVED";
+            } else {
+              item.status = "EMPLOYEE_CONFIRMED";
+              item.directorApprovalStatus = "skipped";
+              item.directorApprovedAt = new Date().toISOString();
+              item.employeeConsent = true;
+              item.employeeConfirmedAt = new Date().toISOString();
+            }
+          } else {
+            skipped.push({ id, reason: "không có quyền duyệt" }); continue;
+          }
+          item.approverNote = note || item.approverNote || "";
+        } else {
+          // reject
+          if (!canManagerHandle && !canHrHandle && !canDirectorHandle) { skipped.push({ id, reason: "không có quyền từ chối" }); continue; }
+          item.status = "MANAGER_REJECTED";
+          item.managerApprovalStatus = "rejected";
+          item.approverNote = String(note).trim();
+        }
+        db.notifications.unshift({
+          id: idFor("N"),
+          audience: db.employees.find((employee) => employee.id === item.employeeId)?.code || "Nhân viên",
+          title: action === "reject" ? "Đơn tăng ca bị từ chối" : "Đơn tăng ca đã được cập nhật",
+          channel: "In-app",
+          content: `${item.date} · ${item.startTime} - ${item.endTime} · ${item.hours} giờ.${item.approverNote ? " Ghi chú: " + item.approverNote : ""}`,
+          employeeId: item.employeeId,
+          createdAt: new Date().toISOString(),
+        });
+        db.auditLogs.unshift({ id: idFor("LOG"), action: `OVERTIME_${action.toUpperCase()}_BULK`, targetId: id, note: item.approverNote, actorId: tokenUser?.id, createdAt: new Date().toISOString() });
+        successCount++;
+      }
+      await writeDb(db);
+      return send(res, 200, { success: successCount, skipped: skipped.length, skippedDetail: skipped });
     }
     if (pathname === "/api/overtime") {
       if (!canSubmitOvertimeForEmployee(db, tokenUser, body.employeeId)) return send(res, 403, { error: "Bạn không có quyền gửi tăng ca cho nhân viên này." });

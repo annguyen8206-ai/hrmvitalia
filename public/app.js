@@ -1697,6 +1697,99 @@ function exportAttendanceExcel() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function exportEvaluationsExcel() {
+  const monthFilter = ($("#evaluationExportMonth")?.value || "").trim();
+  if (!monthFilter) {
+    alert("Vui lòng chọn tháng cần xuất Excel đánh giá (ô Tháng bên cạnh nút).");
+    return;
+  }
+  const d = state.data || {};
+  const empMap = {};
+  (d.employees || []).forEach((e) => { empMap[e.id] = e; });
+  const deptMap = {};
+  (d.departments || []).forEach((dp) => { deptMap[dp.id] = dp.name; });
+  const statusLabel = {
+    PENDING_EMPLOYEE: "Chờ NV tự chấm",
+    PENDING_MANAGER: "Chờ QL chấm",
+    COMPLETED: "Hoàn tất",
+  };
+  const rows = (d.performanceEvaluations || []).filter((ev) => String(ev.month || "") === monthFilter);
+  if (!rows.length) {
+    alert(`Không có phiếu đánh giá nào cho tháng ${monthFilter}.`);
+    return;
+  }
+  const groups = new Map();
+  rows.forEach((ev) => {
+    const emp = empMap[ev.employeeId] || {};
+    const deptId = emp.departmentId || "";
+    const deptName = deptMap[deptId] || "(Không rõ phòng ban)";
+    if (!groups.has(deptId)) groups.set(deptId, { name: deptName, items: [] });
+    groups.get(deptId).items.push({ ev, emp });
+  });
+  const sortedGroups = [...groups.values()].sort((a, b) => String(a.name).localeCompare(String(b.name), "vi"));
+  sortedGroups.forEach((g) => {
+    g.items.sort((a, b) => String(a.emp.code || "").localeCompare(String(b.emp.code || ""), "vi", { numeric: true }));
+  });
+  const esc = (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const fmt = (v) => (typeof v === "number" ? Number(v).toFixed(2) : (v || ""));
+  const headers = ["Mã NV", "Họ tên", "Chức vụ", "Trạng thái", "Điểm NV", "Điểm QL", "Điểm cuối", "Xếp loại", "Người chấm", "Ngày cập nhật"];
+  let bodyHtml = "";
+  let totalEmp = 0, totalCompleted = 0, sumFinal = 0;
+  sortedGroups.forEach((g) => {
+    bodyHtml += `<tr><td colspan="${headers.length}" style="background:#0A3D3A;color:#fff;font-weight:bold;font-size:13px">${esc(g.name)} · ${g.items.length} NV</td></tr>`;
+    bodyHtml += `<tr>${headers.map((h) => `<th style="background:#F5CE2B;color:#0A3D3A;font-weight:bold">${esc(h)}</th>`).join("")}</tr>`;
+    let deptCompleted = 0, deptSumFinal = 0;
+    g.items.forEach(({ ev, emp }) => {
+      totalEmp++;
+      const mgr = empMap[ev.managerId];
+      const cells = [
+        emp.code || "",
+        emp.fullName || "",
+        emp.position || "",
+        statusLabel[ev.status] || ev.status || "",
+        fmt(ev.employeeTotalScore),
+        fmt(ev.managerTotalScore),
+        fmt(ev.finalScore),
+        ev.systemRemark || "",
+        mgr ? `${mgr.code} — ${mgr.fullName}` : "",
+        (ev.updatedAt || ev.createdAt || "").slice(0, 19).replace("T", " "),
+      ];
+      if (ev.status === "COMPLETED") {
+        totalCompleted++;
+        deptCompleted++;
+        sumFinal += Number(ev.finalScore) || 0;
+        deptSumFinal += Number(ev.finalScore) || 0;
+      }
+      bodyHtml += `<tr>${cells.map((c, i) => {
+        const align = (i >= 4 && i <= 6) ? "text-align:right;" : "";
+        return `<td style="mso-number-format:'@';${align}">${esc(c)}</td>`;
+      }).join("")}</tr>`;
+    });
+    const deptAvg = deptCompleted > 0 ? (deptSumFinal / deptCompleted).toFixed(2) : "—";
+    bodyHtml += `<tr><td colspan="${headers.length}" style="background:#f3f4f6;font-style:italic;font-size:11px">Trung bình điểm cuối (phòng này): <b>${esc(deptAvg)}</b> · Hoàn tất: ${deptCompleted}/${g.items.length}</td></tr>`;
+    bodyHtml += `<tr><td colspan="${headers.length}" style="height:6px;background:#ffffff"></td></tr>`;
+  });
+  const overallAvg = totalCompleted > 0 ? (sumFinal / totalCompleted).toFixed(2) : "—";
+  bodyHtml =
+    `<tr><td colspan="${headers.length}" style="background:#10233f;color:#fff;font-weight:bold;font-size:14px;text-align:center">TỔNG KẾT ĐÁNH GIÁ NĂNG LỰC — THÁNG ${esc(monthFilter)}</td></tr>` +
+    `<tr><td colspan="${headers.length}" style="background:#e5e7eb;font-size:12px;text-align:center">Tổng số phiếu: <b>${totalEmp}</b> · Đã hoàn tất: <b>${totalCompleted}</b> · Điểm cuối trung bình (toàn công ty): <b>${esc(overallAvg)}</b></td></tr>` +
+    `<tr><td colspan="${headers.length}" style="height:6px;background:#ffffff"></td></tr>` +
+    bodyHtml;
+  const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+<head><meta charset="UTF-8"><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>DanhGia_${esc(monthFilter)}</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]--></head>
+<body><table border="1" style="border-collapse:collapse"><tbody>${bodyHtml}</tbody></table></body></html>`;
+  const bom = "﻿";
+  const blob = new Blob([bom + html], { type: "application/vnd.ms-excel;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `DanhGiaNangLuc_${monthFilter}.xls`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function attendanceSelfieLinks(item) {
   const links = [];
   if (item.checkInSelfieUrl) links.push(`<a class="inline-link" href="${item.checkInSelfieUrl}" target="_blank" rel="noopener">Ảnh vào</a>`);
@@ -1810,16 +1903,83 @@ function renderDeviceRegistry() {
   }));
 }
 
-function renderOvertime() {
-  const employeeIds = scopedEmployeeIds();
+function applyOvertimeFilters(rows) {
+  const f = state.overtimeFilter || {};
   const keyword = (state.overtimeSearch || "").trim().toLowerCase();
+  return rows.filter((item) => {
+    if (keyword && ![item.employeeName, item.departmentName, item.reason, item.task].filter(Boolean).join(" ").toLowerCase().includes(keyword)) return false;
+    if (f.dept) {
+      const emp = (state.data?.employees || []).find((e) => e.id === item.employeeId);
+      if (!emp || emp.departmentId !== f.dept) return false;
+    }
+    if (f.type && item.dayType !== f.type) return false;
+    if (f.from && String(item.date || "") < f.from) return false;
+    if (f.to && String(item.date || "") > f.to) return false;
+    return true;
+  });
+}
+
+function populateOvertimeDeptFilter() {
+  const sel = $("#overtimeFilterDept");
+  if (!sel) return;
+  const employeeIds = scopedEmployeeIds();
+  const inScope = (state.data?.employees || []).filter((e) => employeeIds.has(e.id));
+  const deptIds = new Set(inScope.map((e) => e.departmentId).filter(Boolean));
+  const depts = (state.data?.departments || []).filter((d) => deptIds.has(d.id));
+  depts.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "vi"));
+  const current = sel.value || "";
+  sel.innerHTML = `<option value="">Tất cả phòng ban</option>` + depts.map((d) => `<option value="${d.id}">${escapeHtml(d.name)}</option>`).join("");
+  sel.value = current;
+}
+
+function overtimeBulkSelectables(rows) {
+  // Đơn có thể bulk-duyệt bởi role hiện tại: SUBMITTED/PENDING/PENDING_MANAGER và có thao tác hiển thị
+  if (!policy().canApproveOvertime) return [];
+  if (!["manager", "deputy_manager", "director"].includes(state.role)) return [];
+  return rows.filter((item) => {
+    if (!["SUBMITTED", "PENDING", "PENDING_MANAGER"].includes(item.status)) return false;
+    if (item.employeeId === state.actorId) return false;
+    if (["manager", "deputy_manager"].includes(state.role) && item.managerId && item.managerId !== state.actorId) return false;
+    return true;
+  });
+}
+
+function updateOvertimeBulkBar(selectableRowsOnPage) {
+  const bar = $("#overtimeBulkBar");
+  const isHR = ["hr_admin", "hr_staff"].includes(state.role);
+  if (!bar) return;
+  if (isHR || !selectableRowsOnPage.length) { bar.style.display = "none"; return; }
+  bar.style.display = "flex";
+  const sel = state.overtimeSelected || new Set();
+  const selCount = selectableRowsOnPage.filter((r) => sel.has(r.id)).length;
+  const cntEl = $("#overtimeSelectedCount");
+  if (cntEl) cntEl.textContent = `Đã chọn: ${selCount}/${selectableRowsOnPage.length} trang này`;
+  const allBtn = $("#overtimeSelectAll");
+  if (allBtn) allBtn.checked = selCount > 0 && selCount === selectableRowsOnPage.length;
+  const canAct = selCount > 0;
+  const btnA = $("#overtimeBulkApproveBtn");
+  const btnR = $("#overtimeBulkRejectBtn");
+  if (btnA) { btnA.disabled = !canAct; btnA.textContent = canAct ? `Duyệt ${selCount} đơn đã chọn` : "Duyệt đã chọn"; }
+  if (btnR) { btnR.disabled = !canAct; btnR.textContent = canAct ? `Từ chối ${selCount} đơn đã chọn` : "Từ chối đã chọn"; }
+}
+
+function renderOvertime() {
+  populateOvertimeDeptFilter();
+  if (!state.overtimeSelected) state.overtimeSelected = new Set();
+  const employeeIds = scopedEmployeeIds();
   let rows = state.data.overtimeRequests.filter((item) => employeeIds.has(item.employeeId));
-  if (keyword) {
-    rows = rows.filter((item) => [item.employeeName, item.departmentName, item.reason].join(" ").toLowerCase().includes(keyword));
-  }
-  const page = pageRows("overtime", rows, CARD_PAGE_SIZE);
-  renderPager("#overtimePager", "overtime", page);
+  rows = applyOvertimeFilters(rows);
+  const isManagerLike = ["manager", "deputy_manager"].includes(state.role);
+  const isHR = ["hr_admin", "hr_staff"].includes(state.role);
+  const groupByEmp = (state.overtimeFilter?.groupByEmp) && !["employee"].includes(state.role);
+
+  // Hiện/ẩn filter bar (chỉ role có thể duyệt mới cần)
+  const filterBar = $("#overtimeFilters");
+  if (filterBar) filterBar.style.display = (policy().canApproveOvertime && state.role !== "employee") ? "flex" : "none";
+
   if (state.role === "employee") {
+    const page = pageRows("overtime", rows, CARD_PAGE_SIZE);
+    renderPager("#overtimePager", "overtime", page);
     renderTable("#overtimeTable", ["Ngày", "Thời gian", "Giờ", "Lý do", "Trạng thái", "Phản hồi"], page.rows.map((item) => [
       `${formatDate(item.date)}<br><span class="badge muted">${dayTypeLabel(item.dayType)}</span>`,
       `${item.startTime} - ${item.endTime}`,
@@ -1828,24 +1988,92 @@ function renderOvertime() {
       badge(overtimeStatusLabel(item.status), statusTone(item.status)),
       compactRequestNote(item) || overtimeStepLabel(item.status),
     ]));
+    updateOvertimeBulkBar([]);
     return;
   }
-  if (["manager", "deputy_manager"].includes(state.role)) {
-    renderTable("#overtimeTable", ["Nhân viên / Ngày", "Thời gian", "Giờ / trạng thái", "Thao tác"], page.rows.map((item) => [
-      `<strong>${item.employeeName || "Nhân viên"}</strong><br><span>${formatDate(item.date)}</span><br><span class="badge muted" style="margin-top:4px">${dayTypeLabel(item.dayType)}</span><br><span class="muted-text" style="display:inline-block;margin-top:4px">${compactRequestNote(item) || overtimeStepLabel(item.status)}</span>`,
-      `${item.startTime} - ${item.endTime}`,
-      `${item.hours} giờ<br>${badge(overtimeStatusLabel(item.status), statusTone(item.status))}`,
-      overtimeActions(item),
+
+  // GỘP THEO NV
+  if (groupByEmp) {
+    const groups = new Map();
+    rows.forEach((item) => {
+      const key = item.employeeId || item.employeeName || "unknown";
+      if (!groups.has(key)) groups.set(key, { employeeId: item.employeeId, name: item.employeeName || "Nhân viên", dept: item.departmentName || "", items: [] });
+      groups.get(key).items.push(item);
+    });
+    const groupRows = [...groups.values()].sort((a, b) => String(a.name).localeCompare(String(b.name), "vi"));
+    const page = pageRows("overtime", groupRows, 30);
+    renderPager("#overtimePager", "overtime", page);
+    const header = isHR
+      ? ["NV / Phòng ban", "Số đơn", "Tổng giờ", "Phân bố trạng thái"]
+      : ["", "NV / Phòng ban", "Số đơn", "Tổng giờ", "Phân bố trạng thái", "Thao tác"];
+    renderTable("#overtimeTable", header, page.rows.map((g) => {
+      const totalH = g.items.reduce((s, it) => s + (Number(it.hours) || 0), 0);
+      const stat = g.items.reduce((a, it) => { a[it.status] = (a[it.status] || 0) + 1; return a; }, {});
+      const statBadges = Object.entries(stat).map(([k, v]) => `${badge(overtimeStatusLabel(k) + " ×" + v, statusTone(k))}`).join(" ");
+      const pendingIds = g.items.filter((it) => ["SUBMITTED", "PENDING", "PENDING_MANAGER"].includes(it.status)).map((it) => it.id);
+      const canBulkThisGroup = isManagerLike && pendingIds.length > 0;
+      const row = [
+        `<strong>${escapeHtml(g.name)}</strong><br><span>${escapeHtml(g.dept)}</span>`,
+        g.items.length,
+        totalH.toFixed(2) + " giờ",
+        statBadges,
+      ];
+      if (!isHR) {
+        row.unshift(""); // no checkbox for group row
+        row.push(canBulkThisGroup
+          ? `<button class="ghost" data-overtime-group-approve="${pendingIds.join(',')}">Duyệt ${pendingIds.length} đơn còn chờ</button>`
+          : `<button class="ghost" data-overtime-expand="${escapeHtml(g.employeeId || '')}">Xem chi tiết</button>`);
+      }
+      return row;
+    }));
+    updateOvertimeBulkBar([]);
+    return;
+  }
+
+  // BẢNG CHI TIẾT (compact)
+  const page = pageRows("overtime", rows, 30);
+  renderPager("#overtimePager", "overtime", page);
+  const sel = state.overtimeSelected;
+  const bulkable = overtimeBulkSelectables(page.rows);
+  const bulkableIds = new Set(bulkable.map((r) => r.id));
+
+  if (isHR) {
+    // HR: không có cột thao tác, không checkbox
+    renderTable("#overtimeTable", ["Nhân viên / Phòng", "Ngày / Loại", "Thời gian", "Giờ", "Trạng thái", "Lý do"], page.rows.map((item) => [
+      `<strong>${escapeHtml(item.employeeName || "")}</strong><br><span>${escapeHtml(item.departmentName || "")}</span>`,
+      `${formatDate(item.date)}<br><span class="badge muted">${dayTypeLabel(item.dayType)}</span>`,
+      `${item.startTime || ""}–${item.endTime || ""}`,
+      (Number(item.hours) || 0).toFixed(2),
+      badge(overtimeStatusLabel(item.status), statusTone(item.status)),
+      (item.reason || item.task || "") + (compactRequestNote(item) ? `<br><span class="muted-text">${compactRequestNote(item)}</span>` : ""),
     ]));
+    updateOvertimeBulkBar([]);
     return;
   }
-  renderTable("#overtimeTable", ["Nhân viên", "Tăng ca", "Trạng thái", "Thao tác", "Ghi chú"], page.rows.map((item) => [
-    `<strong>${item.employeeName}</strong><br><span>${item.departmentName}</span>`,
-    `<span>${formatDate(item.date)}</span><br><span class="badge muted">${dayTypeLabel(item.dayType)}</span><br><span>${item.startTime} - ${item.endTime}</span><br><span>${item.hours} giờ</span>`,
-    badge(overtimeStatusLabel(item.status), statusTone(item.status)),
-    overtimeActions(item),
-    compactRequestNote(item) || overtimeStepLabel(item.status),
-  ]));
+
+  // Manager/Director: thêm checkbox cột 1, thao tác cuối
+  const headerCols = ["", "Nhân viên / Phòng", "Ngày / Loại", "Thời gian", "Giờ", "Trạng thái", "Lý do", "Thao tác"];
+  renderTable("#overtimeTable", headerCols, page.rows.map((item) => {
+    const checkable = bulkableIds.has(item.id);
+    const checkbox = checkable
+      ? `<input type="checkbox" class="ot-row-check" data-id="${item.id}" ${sel.has(item.id) ? "checked" : ""} />`
+      : "";
+    return [
+      checkbox,
+      `<strong>${escapeHtml(item.employeeName || "")}</strong><br><span>${escapeHtml(item.departmentName || "")}</span>`,
+      `${formatDate(item.date)}<br><span class="badge muted">${dayTypeLabel(item.dayType)}</span>`,
+      `${item.startTime || ""}–${item.endTime || ""}`,
+      (Number(item.hours) || 0).toFixed(2),
+      badge(overtimeStatusLabel(item.status), statusTone(item.status)),
+      (item.reason || item.task || "") + (compactRequestNote(item) ? `<br><span class="muted-text">${compactRequestNote(item)}</span>` : ""),
+      overtimeActions(item),
+    ];
+  }));
+  updateOvertimeBulkBar(bulkable);
+}
+
+function escapeHtml(v) {
+  return String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 function renderNightShift() {
@@ -2635,9 +2863,13 @@ function overtimeActions(item) {
     return `<button class="ghost" data-overtime-action="confirm" data-id="${item.id}">Xác nhận làm thêm</button>`;
   }
   if (!policy().canApproveOvertime) return "";
-  // Manager/HR duyệt bước đầu – không được duyệt đơn của chính mình
-  if (["SUBMITTED", "PENDING", "PENDING_MANAGER"].includes(item.status) && ["manager", "deputy_manager", "hr_admin", "hr_staff"].includes(state.role) && !isOwnRequest) {
-    if (["manager", "deputy_manager"].includes(state.role) && item.managerId && item.managerId !== state.actorId) {
+  // HR (hr_admin/hr_staff) chỉ XEM ở bước đầu — bước duyệt của TP, không hiện nút cho HR
+  if (["SUBMITTED", "PENDING", "PENDING_MANAGER"].includes(item.status) && ["hr_admin", "hr_staff"].includes(state.role)) {
+    return "";
+  }
+  // Manager/Deputy duyệt bước đầu – không được duyệt đơn của chính mình
+  if (["SUBMITTED", "PENDING", "PENDING_MANAGER"].includes(item.status) && ["manager", "deputy_manager"].includes(state.role) && !isOwnRequest) {
+    if (item.managerId && item.managerId !== state.actorId) {
       return ""; // Trưởng phòng khác không được duyệt nhầm
     }
     return `
@@ -3138,6 +3370,7 @@ function wireEvents() {
     renderAttendance();
   });
   $("#attendanceExportBtn")?.addEventListener("click", () => exportAttendanceExcel());
+  $("#evaluationExportBtn")?.addEventListener("click", () => exportEvaluationsExcel());
   $("#leaveSearch")?.addEventListener("input", (event) => {
     state.leaveSearch = event.target.value || "";
     state.pagination.leave = 1;
@@ -3145,6 +3378,105 @@ function wireEvents() {
   });
   $("#overtimeSearch")?.addEventListener("input", (event) => {
     state.overtimeSearch = event.target.value || "";
+    state.pagination.overtime = 1;
+    renderOvertime();
+  });
+
+  // Overtime filter + bulk handlers
+  state.overtimeFilter = state.overtimeFilter || { dept: "", type: "", from: "", to: "", groupByEmp: false };
+  state.overtimeSelected = state.overtimeSelected || new Set();
+  const refreshOtFilter = () => { state.pagination.overtime = 1; renderOvertime(); };
+  $("#overtimeFilterDept")?.addEventListener("change", (e) => { state.overtimeFilter.dept = e.target.value || ""; refreshOtFilter(); });
+  $("#overtimeFilterType")?.addEventListener("change", (e) => { state.overtimeFilter.type = e.target.value || ""; refreshOtFilter(); });
+  $("#overtimeFilterFrom")?.addEventListener("change", (e) => { state.overtimeFilter.from = e.target.value || ""; refreshOtFilter(); });
+  $("#overtimeFilterTo")?.addEventListener("change", (e) => { state.overtimeFilter.to = e.target.value || ""; refreshOtFilter(); });
+  $("#overtimeGroupByEmp")?.addEventListener("change", (e) => { state.overtimeFilter.groupByEmp = e.target.checked; state.overtimeSelected.clear(); refreshOtFilter(); });
+  $("#overtimeFilterReset")?.addEventListener("click", () => {
+    state.overtimeFilter = { dept: "", type: "", from: "", to: "", groupByEmp: false };
+    state.overtimeSelected.clear();
+    ["overtimeFilterDept", "overtimeFilterType", "overtimeFilterFrom", "overtimeFilterTo"].forEach((id) => { const el = $("#" + id); if (el) el.value = ""; });
+    const gb = $("#overtimeGroupByEmp"); if (gb) gb.checked = false;
+    refreshOtFilter();
+  });
+
+  // Checkbox toggle per row
+  document.addEventListener("change", (e) => {
+    const cb = e.target.closest(".ot-row-check");
+    if (cb) {
+      const id = cb.dataset.id;
+      if (!id) return;
+      if (cb.checked) state.overtimeSelected.add(id); else state.overtimeSelected.delete(id);
+      renderOvertime();
+    }
+  });
+
+  // Chọn tất cả trang hiện tại
+  $("#overtimeSelectAll")?.addEventListener("change", (e) => {
+    const employeeIds = scopedEmployeeIds();
+    let rows = state.data.overtimeRequests.filter((it) => employeeIds.has(it.employeeId));
+    rows = applyOvertimeFilters(rows);
+    const page = pageRows("overtime", rows, 30);
+    const bulkable = overtimeBulkSelectables(page.rows);
+    if (e.target.checked) bulkable.forEach((r) => state.overtimeSelected.add(r.id));
+    else bulkable.forEach((r) => state.overtimeSelected.delete(r.id));
+    renderOvertime();
+  });
+
+  // Bulk approve / reject
+  async function bulkOvertimeDecision(action) {
+    const ids = [...state.overtimeSelected];
+    if (!ids.length) return;
+    const verb = action === "approve" ? "duyệt" : "từ chối";
+    let note = "";
+    if (action === "reject") {
+      note = prompt(`Lý do từ chối ${ids.length} đơn (bắt buộc):`, "");
+      if (!note || !note.trim()) return;
+    } else {
+      if (!confirm(`Xác nhận ${verb} ${ids.length} đơn tăng ca đã chọn?`)) return;
+    }
+    try {
+      const res = await api("/api/overtime-requests/bulk", {
+        method: "POST",
+        body: JSON.stringify({ ids, action, note: note.trim ? note.trim() : "" }),
+      });
+      toast(`${action === "approve" ? "Đã duyệt" : "Đã từ chối"}: ${res.success} đơn. Bỏ qua: ${res.skipped || 0}`);
+      state.overtimeSelected.clear();
+      load().then(() => renderOvertime());
+    } catch (err) {
+      alert(err.message || "Có lỗi khi xử lý hàng loạt.");
+    }
+  }
+  $("#overtimeBulkApproveBtn")?.addEventListener("click", () => bulkOvertimeDecision("approve"));
+  $("#overtimeBulkRejectBtn")?.addEventListener("click", () => bulkOvertimeDecision("reject"));
+
+  // Group-row quick approve (khi gộp theo NV)
+  document.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-overtime-group-approve]");
+    if (!btn) return;
+    const ids = btn.dataset.overtimeGroupApprove.split(",").filter(Boolean);
+    if (!ids.length) return;
+    if (!confirm(`Duyệt ${ids.length} đơn còn chờ của NV này?`)) return;
+    try {
+      const res = await api("/api/overtime-requests/bulk", {
+        method: "POST",
+        body: JSON.stringify({ ids, action: "approve" }),
+      });
+      toast(`Đã duyệt ${res.success} đơn.`);
+      load().then(() => renderOvertime());
+    } catch (err) { alert(err.message || "Lỗi."); }
+  });
+
+  // Expand group → tắt gộp + lọc theo NV đó
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-overtime-expand]");
+    if (!btn) return;
+    const empId = btn.dataset.overtimeExpand;
+    const emp = (state.data?.employees || []).find((x) => x.id === empId);
+    const name = emp?.fullName || "";
+    state.overtimeFilter.groupByEmp = false;
+    const gb = $("#overtimeGroupByEmp"); if (gb) gb.checked = false;
+    state.overtimeSearch = name;
+    const search = $("#overtimeSearch"); if (search) search.value = name;
     state.pagination.overtime = 1;
     renderOvertime();
   });
@@ -3769,7 +4101,7 @@ function canManageEmployee(targetEmployeeId) {
   if (role === "manager" || role === "deputy_manager") {
     const actor = (state.data?.employees || []).find(e => e.id === state.actorId);
     if (!actor) return false;
-    const depts = [actor.departmentId, ...(actor.concurrentDepartments || [])].filter(Boolean);
+    const depts = [actor.departmentId, ...(Array.isArray(actor.secondaryDepartmentIds) ? actor.secondaryDepartmentIds : [])].filter(Boolean);
     const target = (state.data?.employees || []).find(e => e.id === targetEmployeeId);
     if (!target) return false;
     
@@ -3985,8 +4317,32 @@ window.openEvaluationModal = function(id) {
   }
   
   $("#submitEvaluationBtn").style.display = canEvaluate ? "inline-block" : "none";
+
+  // HR/Director được làm mới phiếu theo checklist mới (khi phiếu chưa COMPLETED)
+  const refreshBtn = $("#refreshEvaluationChecklistBtn");
+  if (refreshBtn) {
+    const isHRRole = ["hr_admin", "hr_staff", "director"].includes(state.role);
+    const canRefresh = isHRRole && evaluation.status !== "COMPLETED";
+    refreshBtn.style.display = canRefresh ? "inline-block" : "none";
+    refreshBtn.dataset.evalId = evaluation.id;
+  }
+
   $("#evaluationModal").hidden = false;
 };
+
+$("#refreshEvaluationChecklistBtn") && $("#refreshEvaluationChecklistBtn").addEventListener("click", () => {
+  const evaluationId = $("#refreshEvaluationChecklistBtn").dataset.evalId;
+  if (!evaluationId) return;
+  if (!confirm("Làm mới phiếu đánh giá theo checklist công việc mới nhất của nhân viên?\n\n⚠️ Điểm NV & QL đã chấm sẽ bị xóa, phiếu quay lại trạng thái 'Chờ tự đánh giá'.")) return;
+  api("/api/performance-evaluations/refresh-checklist", {
+    method: "POST",
+    body: JSON.stringify({ evaluationId })
+  }).then(() => {
+    toast("Đã làm mới phiếu theo checklist mới");
+    $("#evaluationModal").hidden = true;
+    load().then(() => renderEvaluations());
+  }).catch(err => alert(err.message));
+});
 
 $("#closeEvaluationModal") && $("#closeEvaluationModal").addEventListener("click", () => {
   $("#evaluationModal").hidden = true;

@@ -6,9 +6,9 @@
     <title>HRM - Quản lý nhân sự</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="icon" href="/favicon.ico?v=20261207-vitalia" sizes="any" />
-    <link rel="icon" type="image/png" href="/favicon-32.png?v=20261207-vitalia" sizes="32x32" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261207-vitalia" />
+    <link rel="icon" href="/favicon.ico?v=20261215-vita" sizes="any" />
+    <link rel="icon" type="image/png" href="/favicon-32.png?v=20261215-vita" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=20261215-vita" />
     <link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/styles.css?v=20260716-fix-nightshift-css" />
     <style>
@@ -604,6 +604,30 @@
               <div><h2 id="overtimeTableTitle" style="display:inline;margin-right:16px">Duyệt tăng ca</h2><span id="overtimeTableScope">Admin HR / Quản lý</span></div>
               <input class="search" id="overtimeSearch" placeholder="Tìm kiếm đơn tăng ca..." style="margin-left:auto" />
             </div>
+            <div class="overtime-filters" id="overtimeFilters" style="display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px 0;align-items:center">
+              <select class="search" id="overtimeFilterDept" style="max-width:220px" title="Lọc phòng ban"></select>
+              <select class="search" id="overtimeFilterType" style="max-width:170px" title="Lọc loại ngày">
+                <option value="">Tất cả loại ngày</option>
+                <option value="weekday">Ngày làm việc</option>
+                <option value="weeklyDayOff">Nghỉ hằng tuần</option>
+                <option value="publicHoliday">Lễ/Tết</option>
+                <option value="paidLeaveDay">Nghỉ có lương</option>
+              </select>
+              <input type="date" class="search" id="overtimeFilterFrom" style="max-width:150px" title="Từ ngày" />
+              <input type="date" class="search" id="overtimeFilterTo" style="max-width:150px" title="Đến ngày" />
+              <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;user-select:none">
+                <input type="checkbox" id="overtimeGroupByEmp" /> Gộp theo NV
+              </label>
+              <button type="button" class="ghost" id="overtimeFilterReset" title="Xóa bộ lọc">Xóa lọc</button>
+            </div>
+            <div class="overtime-bulk-bar" id="overtimeBulkBar" style="display:none;gap:8px;padding:10px 14px 0;align-items:center;flex-wrap:wrap">
+              <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+                <input type="checkbox" id="overtimeSelectAll" /> Chọn tất cả trang
+              </label>
+              <span id="overtimeSelectedCount" style="font-size:13px;color:var(--muted)">Đã chọn: 0</span>
+              <button type="button" class="ghost" id="overtimeBulkApproveBtn" disabled>Duyệt đã chọn</button>
+              <button type="button" class="danger" id="overtimeBulkRejectBtn" disabled>Từ chối đã chọn</button>
+            </div>
             <div class="table-wrap"><table id="overtimeTable"></table></div>
             <div class="table-pager" id="overtimePager"></div>
           </section>
@@ -725,7 +749,8 @@
           <div></div>
           <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end;">
             <input class="search" id="evaluationSearch" placeholder="T&#236;m theo t&#234;n, m&#227; NV, ph&#242;ng, th&#225;ng..." style="min-width: 260px; display: none;" />
-            <button type="button" class="ghost" id="evaluationExportBtn" style="display: none;">Xu&#7845;t Excel</button>
+            <input type="month" id="evaluationExportMonth" class="search" style="max-width:150px" title="Tháng xuất Excel đánh giá năng lực" />
+            <button type="button" class="ghost" id="evaluationExportBtn" title="Xuất Excel tổng kết đánh giá năng lực">Xuất Excel</button>
             <button class="ghost eval-hr-only" id="btnCreateSingleEvaluation">+ T&#7841;o cho 1 NV</button>
             <button class="primary eval-hr-only" id="btnCreateEvaluationCycle">+ T&#7841;o &#273;&#7907;t h&#224;ng lo&#7841;t</button>
           </div>
@@ -925,13 +950,16 @@
               <p>Điểm Tổng kết (QL 70% / NV 30%): <strong id="evalResFinal" style="color: var(--primary);">0</strong> / 10</p>
               <p>Hệ thống nhận xét: <strong id="evalResRemark" style="color: var(--primary);"></strong></p>
             </div>
-            <button class="primary" type="submit" id="submitEvaluationBtn" style="margin-top: 16px;">Nộp đánh giá</button>
+            <div style="display:flex; gap:8px; margin-top:16px; flex-wrap:wrap;">
+              <button class="primary" type="submit" id="submitEvaluationBtn">Nộp đánh giá</button>
+              <button class="ghost" type="button" id="refreshEvaluationChecklistBtn" style="display:none;">🔄 Làm mới theo checklist mới</button>
+            </div>
           </form>
         </section>
       </div>
     </div>
 
     <div id="toast" role="status"></div>
-    <script src="/app.js?v=20260714-eval-fix-v11"></script>
+    <script src="/app.js?v=20261215-refresh-checklist"></script>
   </body>
 </html>

@@ -814,14 +814,49 @@ function renderDashboard() {
   const pending = pendingLeaveRows;
   $("#pendingPanelTitle").textContent = state.role === "director" ? "Hồ sơ đang chờ phê duyệt" : "Đơn nghỉ phép chờ duyệt";
   if (state.role === "director") {
-    const directorQueue = [
-      ...directorLeaveRows.map((item) => ({ title: `Nghỉ phép dài ngày - ${item.employeeName}`, detail: `${formatDate(item.startDate)} - ${formatDate(item.endDate)} · ${item.days} ngày · ${item.reason || "Chưa có lý do"}`, view: "leave" })),
-      ...directorOvertimeRows.map((item) => ({ title: `Tăng ca ${item.employeeName}`, detail: `${formatDate(item.date)} · ${item.startTime} - ${item.endTime} · ${item.hours} giờ`, view: "attendance" })),
-    ];
-    $("#pendingLeaveCount").textContent = `${directorQueue.length} mục`;
-    $("#pendingLeaves").innerHTML = directorQueue.length
-      ? directorQueue.map((item) => `<button type="button" class="list-item action-list-item" data-quick-view="${item.view}"><strong>${item.title}</strong><span>${item.detail}</span></button>`).join("")
-      : `<article class="list-item"><strong>Không có hồ sơ chờ BGĐ</strong><span>Nghỉ phép dài ngày và tăng ca vượt ngưỡng sẽ xuất hiện tại đây.</span></article>`;
+    const totalDirectorItems = directorLeaveRows.length + directorOvertimeRows.length;
+    $("#pendingLeaveCount").textContent = `${totalDirectorItems} đơn (${directorLeaveRows.length} nghỉ phép, ${directorOvertimeRows.length} tăng ca)`;
+    if (!totalDirectorItems) {
+      $("#pendingLeaves").innerHTML = `<article class="list-item"><strong>Không có hồ sơ chờ BGĐ</strong><span>Nghỉ phép dài ngày và tăng ca vượt ngưỡng sẽ xuất hiện tại đây.</span></article>`;
+    } else {
+      const leaveHtml = directorLeaveRows.length
+        ? `<div class="director-approval-section">
+            <div class="director-approval-head"><strong>📅 Nghỉ phép dài ngày (${directorLeaveRows.length})</strong></div>
+            ${directorLeaveRows.map(item => `
+              <article class="list-item director-approval-item">
+                <div class="director-approval-info">
+                  <strong>${item.employeeName}${item.departmentName ? ` · ${item.departmentName}` : ""}</strong>
+                  <span>${formatDate(item.startDate)} → ${formatDate(item.endDate)} · <b>${item.days} ngày</b> · ${item.leaveTypeName || ""}</span>
+                  <span class="muted">${item.reason || "(không có lý do)"}</span>
+                </div>
+                <div class="director-approval-actions">
+                  <button class="ghost" data-leave-action="approve" data-id="${item.id}" data-days="${item.days}">✓ Duyệt</button>
+                  <button class="danger" data-leave-action="reject" data-id="${item.id}">✗ Từ chối</button>
+                </div>
+              </article>
+            `).join("")}
+          </div>`
+        : "";
+      const overtimeHtml = directorOvertimeRows.length
+        ? `<div class="director-approval-section">
+            <div class="director-approval-head"><strong>⏱ Tăng ca vượt ngưỡng (${directorOvertimeRows.length})</strong></div>
+            ${directorOvertimeRows.map(item => `
+              <article class="list-item director-approval-item">
+                <div class="director-approval-info">
+                  <strong>${item.employeeName}${item.departmentName ? ` · ${item.departmentName}` : ""}</strong>
+                  <span>${formatDate(item.date)} · ${item.startTime || ""}–${item.endTime || ""} · <b>${item.hours || 0} giờ</b> · ${item.overtimeTypeLabel || item.overtimeType || ""}</span>
+                  <span class="muted">${item.reason || "(không có lý do)"}</span>
+                </div>
+                <div class="director-approval-actions">
+                  <button class="ghost" data-overtime-action="approve" data-id="${item.id}">✓ Duyệt</button>
+                  <button class="danger" data-overtime-action="reject" data-id="${item.id}">✗ Từ chối</button>
+                </div>
+              </article>
+            `).join("")}
+          </div>`
+        : "";
+      $("#pendingLeaves").innerHTML = leaveHtml + overtimeHtml;
+    }
   } else {
     const pendingPage = pageRows("dashboardLeaves", pending, 2);
     renderPager("#dashboardLeavePager", "dashboardLeaves", pendingPage);

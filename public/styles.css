@@ -771,9 +771,56 @@ h2 {
 }
 
 .director-dashboard #pendingLeaves {
-  max-height: min(50vh, 460px);
+  max-height: min(70vh, 640px);
   overflow: auto;
   padding-right: 4px;
+}
+
+.director-approval-section {
+  margin-bottom: 16px;
+}
+.director-approval-head {
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  background: var(--bg-soft, #f4f7fb);
+  border-radius: 6px;
+  color: var(--primary, #0f766e);
+  font-size: 0.95rem;
+}
+.director-approval-item {
+  display: grid !important;
+  grid-template-columns: 1fr auto;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 12px;
+}
+.director-approval-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.director-approval-info .muted {
+  color: #666;
+  font-size: 0.85rem;
+}
+.director-approval-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.director-approval-actions button {
+  padding: 6px 12px;
+  font-size: 0.88rem;
+  white-space: nowrap;
+}
+@media (max-width: 700px) {
+  .director-approval-item {
+    grid-template-columns: 1fr;
+  }
+  .director-approval-actions {
+    justify-content: flex-end;
+  }
 }
 
 @media (max-width: 1050px) {

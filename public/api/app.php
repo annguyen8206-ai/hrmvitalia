@@ -1570,6 +1570,47 @@ function backup_policy_status(array $config, array $db): array {
     ];
 }
 
+/**
+ * Đồng bộ checklist mới của nhân viên vào các phiếu đánh giá chưa hoàn thành.
+ * - Giữ lại điểm đã nhập nếu công việc trùng (theo taskId, rồi theo tên).
+ * - Phiếu đang chờ quản lý chấm sẽ quay về "chờ NV tự đánh giá" vì điểm cũ chấm trên checklist sai.
+ * - Phiếu COMPLETED không bị đụng tới.
+ */
+function sync_pending_evaluations(array &$db, string $employeeId, array $checklist): int {
+    $synced = 0;
+    foreach ($db['performanceEvaluations'] ?? [] as $idx => $ev) {
+        if (($ev['employeeId'] ?? '') !== $employeeId) continue;
+        $status = $ev['status'] ?? '';
+        if ($status !== 'PENDING_EMPLOYEE' && $status !== 'PENDING_MANAGER') continue;
+        $byId = [];
+        $byName = [];
+        foreach ($ev['checklistScores'] ?? [] as $old) {
+            if (isset($old['taskId'])) $byId[$old['taskId']] = $old;
+            $byName[trim((string)($old['taskName'] ?? ''))] = $old;
+        }
+        $scores = [];
+        foreach ($checklist as $t) {
+            $old = $byId[$t['id'] ?? ''] ?? $byName[trim((string)($t['task'] ?? ''))] ?? null;
+            $scores[] = [
+                'taskId' => $t['id'] ?? id_for('CHK'),
+                'taskName' => $t['task'] ?? '',
+                'weight' => (float)($t['weight'] ?? 0),
+                'employeeScore' => (float)($old['employeeScore'] ?? 0),
+                'managerScore' => 0,
+            ];
+        }
+        $db['performanceEvaluations'][$idx]['checklistScores'] = $scores;
+        $db['performanceEvaluations'][$idx]['status'] = 'PENDING_EMPLOYEE';
+        $db['performanceEvaluations'][$idx]['employeeTotalScore'] = 0;
+        $db['performanceEvaluations'][$idx]['managerTotalScore'] = 0;
+        $db['performanceEvaluations'][$idx]['finalScore'] = 0;
+        $db['performanceEvaluations'][$idx]['systemRemark'] = '';
+        $db['performanceEvaluations'][$idx]['updatedAt'] = date('c');
+        $synced++;
+    }
+    return $synced;
+}
+
 function safety_checklist(array $db, array $config): array {
     $risks = [];
     $token = trim((string)($config['contract_cron_token'] ?? ''));
@@ -2126,11 +2167,17 @@ try {
         array_unshift($db['evaluationCycles'], $cycle);
         }
         
-        foreach ($db['performanceEvaluations'] ?? [] as $e) {
+        foreach ($db['performanceEvaluations'] ?? [] as $idx => $e) {
             if ($e['employeeId'] === $employeeId && $e['month'] === $month) {
-                respond(400, ['error' => 'Nhân viên này đã có phiếu đánh giá trong tháng ' . $month]);
+                if (empty($body['replace'])) {
+                    respond(409, ['error' => 'Nhân viên này đã có phiếu đánh giá trong tháng ' . $month, 'code' => 'EVALUATION_EXISTS', 'existingStatus' => $e['status'] ?? '', 'month' => $month]);
+                }
+                // HR xác nhận tạo lại: bỏ phiếu cũ (lưu bản sao vào audit log) và tạo phiếu mới theo checklist hiện tại
+                array_unshift($db['auditLogs'], ['id' => id_for('LOG'), 'action' => 'EVALUATION_REPLACED', 'targetId' => $employeeId, 'actorId' => $user['id'] ?? '', 'actorRole' => $user['role'] ?? '', 'previousEvaluation' => $e, 'createdAt' => date('c')]);
+                unset($db['performanceEvaluations'][$idx]);
             }
         }
+        if (isset($db['performanceEvaluations'])) $db['performanceEvaluations'] = array_values($db['performanceEvaluations']);
         
         $checklistScores = [];
         foreach ($checklist as $t) {
@@ -3549,9 +3596,13 @@ try {
         unset($body['password']);
         unset($body['passwordHash']);
         $db['employees'][$i] = array_merge($db['employees'][$i], $body, ['updatedAt' => date(DATE_ATOM)]);
-        add_audit_log($db, 'EMPLOYEE_PROFILE_UPDATED', 'employees', $m[1], $user, 'Updated employee profile.', ['changedFields' => array_keys($body), 'beforeCode' => $before['code'] ?? '']);
+        $syncedEvaluations = 0;
+        if (array_key_exists('jobChecklist', $body) && is_array($body['jobChecklist'])) {
+            $syncedEvaluations = sync_pending_evaluations($db, $db['employees'][$i]['id'], $body['jobChecklist']);
+        }
+        add_audit_log($db, 'EMPLOYEE_PROFILE_UPDATED', 'employees', $m[1], $user, 'Updated employee profile.', ['changedFields' => array_keys($body), 'beforeCode' => $before['code'] ?? '', 'syncedEvaluations' => $syncedEvaluations]);
         write_state($pdo, $table, $db);
-        respond(200, $db['employees'][$i]);
+        respond(200, array_merge($db['employees'][$i], ['syncedEvaluations' => $syncedEvaluations]));
     }
 
     if ($method === 'PUT' && preg_match('#^/api/employees/([^/]+)/(password|status|role|salary|reset-device|reset-password|contract)$#', $path, $m)) {

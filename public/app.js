@@ -285,7 +285,12 @@ async function api(path, options = {}) {
     throw new Error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
   }
   const data = parseJsonResponse(response, text);
-  if (!response.ok) throw new Error(data.error || "Có lỗi xảy ra.");
+  if (!response.ok) {
+    const err = new Error(data.error || "Có lỗi xảy ra.");
+    err.status = response.status;
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 
@@ -3732,9 +3737,13 @@ window.editJobChecklist = function(id) {
   const input = prompt(`Nhập checklist công việc cho ${emp.fullName}.\nMỗi dòng 1 công việc theo định dạng: Tên công việc|Trọng số (%)\nVí dụ:\nLập trình Frontend|40\nLập trình Backend|60`, currentText);
   if (input === null) return;
   
+  const oldChecklist = emp.jobChecklist || [];
   const newChecklist = input.split("\n").map(line => line.trim()).filter(Boolean).map(line => {
     const parts = line.split("|");
-    return { id: "CHK" + Math.random().toString(36).substr(2, 6), task: parts[0].trim(), weight: Number(parts[1]) || 0 };
+    const task = parts[0].trim();
+    // Giữ nguyên id của công việc cũ (trùng tên) để điểm đã chấm không bị mất khi đồng bộ phiếu đánh giá
+    const existing = oldChecklist.find(t => String(t.task || "").trim() === task);
+    return { id: existing?.id || ("CHK" + Math.random().toString(36).substr(2, 6)), task, weight: Number(parts[1]) || 0 };
   });
   
   const total = newChecklist.reduce((sum, t) => sum + t.weight, 0);
@@ -3743,7 +3752,10 @@ window.editJobChecklist = function(id) {
   }
   
   api(`/api/employees/${id}`, { method: "PUT", body: JSON.stringify({ jobChecklist: newChecklist }) }).then(res => {
-    toast("Cập nhật checklist thành công");
+    const synced = Number(res?.syncedEvaluations) || 0;
+    toast(synced > 0
+      ? `Cập nhật checklist thành công. Đã cập nhật ${synced} phiếu đánh giá chưa hoàn thành theo checklist mới.`
+      : "Cập nhật checklist thành công");
     load().then(() => {
        renderEmployeeDetail(state.data.employees.find(e => e.id === id));
     });
@@ -3946,8 +3958,17 @@ $("#btnCreateSingleEvaluation") && $("#btnCreateSingleEvaluation").addEventListe
   if (!emp) return alert("Không tìm thấy mã nhân viên này!");
   if (!confirm(`Tạo phiếu đánh giá năng lực cho ${emp.fullName} trong tháng này?`)) return;
   
-  api("/api/evaluation-single", { method: "POST", body: JSON.stringify({ employeeId: emp.id }) }).then(() => {
-    toast("Đã tạo phiếu đánh giá");
+  const createSingle = (replace) => api("/api/evaluation-single", { method: "POST", body: JSON.stringify({ employeeId: emp.id, replace }) });
+  const statusLabel = { PENDING_EMPLOYEE: "Chờ NV tự đánh giá", PENDING_MANAGER: "Chờ QL chấm", COMPLETED: "Hoàn tất" };
+  createSingle(false).catch(err => {
+    if (err.data?.code !== "EVALUATION_EXISTS") throw err;
+    const st = statusLabel[err.data.existingStatus] || err.data.existingStatus || "";
+    const ok = confirm(`${emp.fullName} đã có phiếu đánh giá tháng ${err.data.month} (trạng thái: ${st}).\n\nTạo lại phiếu mới theo checklist hiện tại?\nToàn bộ điểm NV và QL của phiếu cũ sẽ bị xóa, nhân viên phải tự đánh giá lại.`);
+    if (!ok) return null;
+    return createSingle(true).then(r => (r.replaced = true, r));
+  }).then(r => {
+    if (!r) return;
+    toast(r.replaced ? "Đã tạo lại phiếu đánh giá theo checklist mới" : "Đã tạo phiếu đánh giá");
     load().then(() => renderEvaluations());
   }).catch(err => alert(err.message));
 });
